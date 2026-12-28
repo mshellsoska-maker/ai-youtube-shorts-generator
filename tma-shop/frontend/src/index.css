@@ -1,0 +1,60 @@
+@import 'tailwindcss';
+
+/* Every colour comes from Telegram's themeParams. The fallbacks are only seen outside Telegram. */
+@theme inline {
+  --color-page: var(--tg-theme-secondary-bg-color, #efeff4);
+  --color-card: var(--tg-theme-section-bg-color, var(--tg-theme-bg-color, #ffffff));
+  --color-ink: var(--tg-theme-text-color, #000000);
+  --color-hint: var(--tg-theme-subtitle-text-color, var(--tg-theme-hint-color, #707579));
+  --color-accent: var(--tg-theme-accent-text-color, var(--tg-theme-link-color, #2481cc));
+  --color-button: var(--tg-theme-button-color, #2481cc);
+  --color-on-button: var(--tg-theme-button-text-color, #ffffff);
+  --color-danger: var(--tg-theme-destructive-text-color, #d0342c);
+  --color-line: color-mix(in srgb, var(--color-hint) 22%, transparent);
+  --color-fill: color-mix(in srgb, var(--color-hint) 13%, transparent);
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+
+/* In a layer, so that Tailwind utilities can override it. */
+@layer base {
+  html {
+    background: var(--color-page);
+    color: var(--color-ink);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    overscroll-behavior-y: none;
+  }
+
+  button,
+  a {
+    touch-action: manipulation;
+  }
+
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  /* 16px keeps iOS from zooming into a focused input. */
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
