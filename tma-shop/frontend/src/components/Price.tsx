@@ -37,11 +37,30 @@ export function CoinIcon({ asset, className = 'size-5' }: { asset: string; class
   );
 }
 
-export function Price({ price, unit, from }: { price: PriceData; unit: Unit; from?: boolean }) {
+export function Price({
+  price,
+  unit,
+  from,
+  compact,
+}: {
+  price: PriceData;
+  unit: Unit;
+  from?: boolean;
+  /** Shows the coin in place of «USDT» where the word does not fit. */
+  compact?: boolean;
+}) {
+  const text = amountIn(price, unit);
+  const coin = compact && text.endsWith(' USDT');
   return (
     <span className="inline-flex items-center gap-[0.25em] whitespace-nowrap">
       {from && 'от '}
-      {amountIn(price, unit)}
+      {coin ? text.slice(0, -5) : text}
+      {coin && (
+        <>
+          <span className="sr-only">USDT</span>
+          <CoinIcon asset="USDT" className="size-[1.05em]" />
+        </>
+      )}
       {unit === 'stars' && <StarIcon />}
     </span>
   );

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useParams } from 'react-router-dom';
 
@@ -8,15 +8,21 @@ import { SearchField } from '../components/SearchField';
 import { LoadError, Notice, PageTitle, Skeleton } from '../components/ui';
 import { api, type Category, type ProductSummary } from '../lib/api';
 
-const FILTER_FROM = 13; // a shorter list fits on two screens and needs no search field
+const FILTER_FROM = 17; // a shorter list fits on one screen and needs no search field
 
 export function CategoryPage() {
   const { slug = '' } = useParams();
+  const client = useQueryClient();
   const [text, setText] = useState('');
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => api<Category[]>('GET', '/categories') });
   const products = useQuery({
     queryKey: ['products', { category: slug }],
     queryFn: () => api<ProductSummary[]>('GET', `/products?category=${encodeURIComponent(slug)}`),
+    // The main page has just loaded them all: show these at once while the fresh list is on its way.
+    placeholderData: () =>
+      client
+        .getQueryData<ProductSummary[]>(['products', { query: '' }])
+        ?.filter((product) => product.category === slug),
   });
   const category = categories.data?.find((item) => item.slug === slug);
   if (products.error) return <LoadError error={products.error} retry={() => void products.refetch()} />;
@@ -44,7 +50,9 @@ export function CategoryPage() {
           text={needle ? 'Попробуйте другое название.' : 'Скоро здесь появятся товары.'}
         />
       ) : (
-        <div className={`grid gap-x-4 gap-y-8 pt-1 ${slug === 'giftcards' ? 'grid-cols-2' : 'grid-cols-3'}`}>
+        <div
+          className={`grid gap-x-3 gap-y-6 ${slug === 'giftcards' ? 'grid-cols-[repeat(auto-fill,minmax(100px,1fr))]' : 'grid-cols-[repeat(auto-fill,minmax(72px,1fr))]'}`}
+        >
           {shown.map((product) => (
             <GoodCard key={product.slug} product={product} />
           ))}

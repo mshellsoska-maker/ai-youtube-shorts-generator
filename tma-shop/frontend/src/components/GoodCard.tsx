@@ -16,19 +16,19 @@ function useFlight(product: ProductSummary) {
   return { to, style: useViewTransitionState(to) ? { viewTransitionName: 'good' } : undefined };
 }
 
-export function GoodCard({ product, className = '' }: { product: ProductSummary; className?: string }) {
+export function GoodCard({ product }: { product: ProductSummary }) {
   const { to, style } = useFlight(product);
   const newYear = useNewYear();
   return (
-    <Link to={to} viewTransition onClick={haptic.tap} className={`press block ${className}`}>
+    <Link to={to} viewTransition onClick={haptic.tap} className="press block">
       <span className="block" style={style}>
         <Good good={product} snow={newYear !== null} className="block w-full" />
       </span>
-      <span className="block pt-3 text-[15px] leading-tight font-semibold tracking-[-0.01em]">
+      <span className="block pt-2.5 text-[14px] leading-tight font-semibold tracking-[-0.01em]">
         {shortTitle(product.title)}
       </span>
-      <span className="block pt-1 text-[14px] leading-tight text-mute">
-        <Price price={product.price_from} unit={usePriceUnit()} from />
+      <span className="block pt-0.5 text-[13px] leading-tight text-mute">
+        <Price price={product.price_from} unit={usePriceUnit()} from compact />
       </span>
     </Link>
   );

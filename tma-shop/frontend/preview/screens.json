@@ -1,14 +1,62 @@
 [
-  { "group": "Магазин", "id": "home", "title": "Главная", "path": "/" },
-  { "group": "Магазин", "id": "home-below", "title": "Главная, ниже", "path": "/", "scroll": 620 },
-  { "group": "Магазин", "id": "home-orders", "title": "Главная с активными заказами", "path": "/", "scenario": "live" },
-  { "group": "Магазин", "id": "search", "title": "Поиск", "path": "/", "fill": "подписка" },
-  { "group": "Магазин", "id": "esim", "title": "Все eSIM", "path": "/category/esim" },
-  { "group": "Магазин", "id": "subscriptions", "title": "Все подписки", "path": "/category/subscriptions" },
-  { "group": "Магазин", "id": "cards", "title": "Все игры и карты", "path": "/category/giftcards" },
-  { "group": "Магазин", "id": "home-plain", "title": "Главная после праздников", "path": "/", "decor": "off" },
-
-  { "group": "Товар", "id": "product-esim", "title": "eSIM", "path": "/product/esim-tr", "click": ["10 ГБ"] },
+  {
+    "group": "Магазин",
+    "id": "home",
+    "title": "Главная",
+    "path": "/"
+  },
+  {
+    "group": "Магазин",
+    "id": "home-orders",
+    "title": "Главная с активными заказами",
+    "path": "/",
+    "scenario": "live"
+  },
+  {
+    "group": "Магазин",
+    "id": "search",
+    "title": "Поиск",
+    "path": "/",
+    "fill": "подписка"
+  },
+  {
+    "group": "Магазин",
+    "id": "esim",
+    "title": "Все eSIM",
+    "path": "/category/esim"
+  },
+  {
+    "group": "Магазин",
+    "id": "subscriptions",
+    "title": "Все подписки",
+    "path": "/category/subscriptions"
+  },
+  {
+    "group": "Магазин",
+    "id": "cards",
+    "title": "Все игры и карты",
+    "path": "/category/giftcards"
+  },
+  {
+    "group": "Магазин",
+    "id": "sms",
+    "title": "Все номера для SMS",
+    "path": "/category/otp"
+  },
+  {
+    "group": "Магазин",
+    "id": "home-plain",
+    "title": "Главная после праздников",
+    "path": "/",
+    "decor": "off"
+  },
+  {
+    "group": "Товар",
+    "id": "product-esim",
+    "title": "eSIM",
+    "path": "/product/esim-tr",
+    "click": ["10 ГБ"]
+  },
   {
     "group": "Товар",
     "id": "product-subscription",
@@ -25,9 +73,19 @@
     "fill": "anna@example.com",
     "scroll": 470
   },
-  { "group": "Товар", "id": "product-card", "title": "Подарочная карта", "path": "/product/apple", "click": ["$25"] },
-  { "group": "Товар", "id": "product-sms", "title": "Номер для SMS", "path": "/product/otp-telegram" },
-
+  {
+    "group": "Товар",
+    "id": "product-card",
+    "title": "Подарочная карта",
+    "path": "/product/apple",
+    "click": ["$25"]
+  },
+  {
+    "group": "Товар",
+    "id": "product-sms",
+    "title": "Номер для SMS",
+    "path": "/product/otp-telegram"
+  },
   {
     "group": "Оплата и получение",
     "id": "pay-stars",
@@ -57,15 +115,50 @@
     "path": "/orders/126",
     "scenario": "live"
   },
-  { "group": "Оплата и получение", "id": "order-sms", "title": "Код пришёл", "path": "/orders/121" },
-  { "group": "Оплата и получение", "id": "order-esim", "title": "eSIM получена", "path": "/orders/125" },
-  { "group": "Оплата и получение", "id": "order-card", "title": "Код карты", "path": "/orders/118" },
-  { "group": "Оплата и получение", "id": "order-refund", "title": "Возврат денег", "path": "/orders/112" },
-
-  { "group": "Кабинет", "id": "orders", "title": "Заказы", "path": "/orders", "scenario": "live" },
-  { "group": "Кабинет", "id": "orders-empty", "title": "Заказов ещё нет", "path": "/orders", "scenario": "empty" },
-  { "group": "Кабинет", "id": "profile", "title": "Профиль", "path": "/profile" },
-
+  {
+    "group": "Оплата и получение",
+    "id": "order-sms",
+    "title": "Код пришёл",
+    "path": "/orders/121"
+  },
+  {
+    "group": "Оплата и получение",
+    "id": "order-esim",
+    "title": "eSIM получена",
+    "path": "/orders/125"
+  },
+  {
+    "group": "Оплата и получение",
+    "id": "order-card",
+    "title": "Код карты",
+    "path": "/orders/118"
+  },
+  {
+    "group": "Оплата и получение",
+    "id": "order-refund",
+    "title": "Возврат денег",
+    "path": "/orders/112"
+  },
+  {
+    "group": "Кабинет",
+    "id": "orders",
+    "title": "Заказы",
+    "path": "/orders",
+    "scenario": "live"
+  },
+  {
+    "group": "Кабинет",
+    "id": "orders-empty",
+    "title": "Заказов ещё нет",
+    "path": "/orders",
+    "scenario": "empty"
+  },
+  {
+    "group": "Кабинет",
+    "id": "profile",
+    "title": "Профиль",
+    "path": "/profile"
+  },
   {
     "group": "Управление (видите только вы)",
     "id": "admin-queue",
