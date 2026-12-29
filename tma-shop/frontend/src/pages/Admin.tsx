@@ -24,10 +24,15 @@ import {
   type Me,
   type Report,
 } from '../lib/api';
-import { asGood, money, plural, STATUS } from '../lib/format';
+import { STATUS, asGood, coins, integer, money, plural } from '../lib/format';
 import { haptic } from '../lib/telegram';
 
-const GATEWAYS: Record<string, string> = { stars: 'Stars', crypto: 'Crypto', balance: 'Баланс', sbp: 'СБП' };
+const GATEWAYS: Record<string, string> = {
+  stars: 'Telegram Stars',
+  crypto: 'Криптовалюта',
+  balance: 'Баланс',
+  sbp: 'СБП',
+};
 const inputClass =
   'min-h-12 w-full min-w-0 rounded-2xl bg-s2 px-4 outline-2 -outline-offset-2 outline-transparent ' +
   'placeholder:text-mute focus-visible:outline-ink focus-visible:-outline-offset-2';
@@ -105,7 +110,7 @@ function Stats() {
                 <Row
                   key={row.gateway + row.asset}
                   title={GATEWAYS[row.gateway] ?? row.gateway}
-                  subtitle={`${plural(row.count, 'заказ', 'заказа', 'заказов')}${row.gateway === 'balance' ? '' : ` · ${row.asset_amount} ${row.asset}`}`}
+                  subtitle={`${plural(row.count, 'заказ', 'заказа', 'заказов')}${row.gateway === 'balance' ? '' : ` · ${row.asset === 'XTR' ? `${integer(Number(row.asset_amount))} Stars` : `${coins(row.asset_amount)} ${row.asset}`}`}`}
                   end={<span className="font-medium">{money(row.amount, currency)}</span>}
                 />
               ))}
