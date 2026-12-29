@@ -45,6 +45,7 @@ async def test_stars_purchase_delivers_once_and_refunds(shop: Shop) -> None:
     detail = await shop.ok("GET", f"/orders/{order['id']}")
     assert detail["status"] == "completed"
     assert detail["payment_method"] == "stars"
+    assert (detail["category"], detail["product_slug"]) == ("esim", "esim-tr")
     assert detail["delivery"]["qr"].startswith("LPA:1$")
     assert len(shop.tg.of(SendPhoto)) == 1
 

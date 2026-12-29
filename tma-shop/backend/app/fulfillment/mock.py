@@ -30,6 +30,11 @@ _ESIM_REGIONS = [
 _ESIM_PACKAGES = [(1, 7, "2.10"), (3, 30, "4.60"), (10, 30, "11.50"), (20, 30, "19.00")]
 
 
+def _months(plan: str) -> int:
+    """«Basic, 1 месяц» -> 1. The Mini App shows the price per month for longer plans."""
+    return next(int(word) for word in plan.split() if word.isdecimal())
+
+
 def _account_field(service: str) -> dict[str, Any]:
     return {
         "key": "account", "label": f"Email аккаунта {service}", "placeholder": "name@example.com",
@@ -194,6 +199,7 @@ class MockProvider(FulfillmentProvider):
                 items.append(CatalogItem(
                     **common, sku=f"sub:{slug}:{sku}", title=plan, subtitle="На ваш аккаунт, 5–60 минут",
                     cost_usd=Decimal(cost), fulfillment_type=FulfillmentType.MANUAL,
+                    attributes={"months": _months(plan)},
                     input_fields=[_account_field(title)],
                 ))  # fmt: skip
             if has_account:

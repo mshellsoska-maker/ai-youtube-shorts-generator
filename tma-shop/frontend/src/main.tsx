@@ -3,14 +3,13 @@ import './index.css';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 
-import { ErrorBoundary } from './components/ErrorBoundary';
+import { Crash } from './components/Crash';
 import { Layout } from './components/Layout';
 import { Notice } from './components/ui';
 import { ApiError } from './lib/api';
 import { initTelegram } from './lib/telegram';
-import { AdminPage } from './pages/Admin';
 import { CategoryPage } from './pages/Category';
 import { HomePage } from './pages/Home';
 import { OrderPage } from './pages/Order';
@@ -28,6 +27,28 @@ const queryClient = new QueryClient({
   },
 });
 
+const router = createBrowserRouter([
+  {
+    element: <Layout />,
+    errorElement: <Crash />,
+    hydrateFallbackElement: <></>,
+    children: [
+      { index: true, element: <HomePage /> },
+      { path: 'category/:slug', element: <CategoryPage /> },
+      { path: 'product/:slug', element: <ProductPage /> },
+      { path: 'orders', element: <OrdersPage /> },
+      { path: 'orders/:id', element: <OrderPage /> },
+      { path: 'profile', element: <ProfilePage /> },
+      // Customers never open the admin panel, so they do not download it either.
+      { path: 'admin', lazy: async () => ({ Component: (await import('./pages/Admin')).AdminPage }) },
+      {
+        path: '*',
+        element: <Notice title="Страница не найдена" text="Вернитесь в магазин и попробуйте ещё раз." />,
+      },
+    ],
+  },
+]);
+
 async function start(): Promise<void> {
   const root = createRoot(document.getElementById('root')!);
   const devInitData = import.meta.env.DEV ? import.meta.env.VITE_DEV_INIT_DATA : undefined;
@@ -43,27 +64,9 @@ async function start(): Promise<void> {
   }
   root.render(
     <StrictMode>
-      <ErrorBoundary>
-        <QueryClientProvider client={queryClient}>
-          <BrowserRouter>
-            <Routes>
-              <Route element={<Layout />}>
-                <Route index element={<HomePage />} />
-                <Route path="category/:slug" element={<CategoryPage />} />
-                <Route path="product/:slug" element={<ProductPage />} />
-                <Route path="orders" element={<OrdersPage />} />
-                <Route path="orders/:id" element={<OrderPage />} />
-                <Route path="profile" element={<ProfilePage />} />
-                <Route path="admin" element={<AdminPage />} />
-                <Route
-                  path="*"
-                  element={<Notice title="Страница не найдена" text="Вернитесь в магазин и попробуйте ещё раз." />}
-                />
-              </Route>
-            </Routes>
-          </BrowserRouter>
-        </QueryClientProvider>
-      </ErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
     </StrictMode>,
   );
 }

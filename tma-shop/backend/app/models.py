@@ -144,6 +144,8 @@ class Order(Base):
     variant_title: Mapped[str] = mapped_column(String(128))
     icon: Mapped[str] = mapped_column(String(16), default="")
     color: Mapped[str] = mapped_column(String(16), default="")
+    category: Mapped[str] = mapped_column(String(64), default="")
+    product_slug: Mapped[str] = mapped_column(String(96), default="")
     provider: Mapped[str] = mapped_column(String(32))
     sku: Mapped[str] = mapped_column(String(128))
     fulfillment_type: Mapped[FulfillmentType] = mapped_column(_enum(FulfillmentType))

@@ -1,137 +1,198 @@
-import { useQuery } from '@tanstack/react-query';
-import { LoaderCircle } from 'lucide-react';
-import { QRCodeSVG } from 'qrcode.react';
-import { useEffect, useRef } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Check } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 
 import { Checkout } from '../components/Checkout';
-import { Button, CopyRow, LoadError, ProductIcon, Row, Section, Skeleton } from '../components/ui';
+import { Confetti } from '../components/Confetti';
+import { Stage } from '../components/Stage';
+import { Ticket } from '../components/Ticket';
+import { Button, LoadError, Row, Section, Skeleton } from '../components/ui';
+import { kindOf } from '../goods/Good';
+import { splitFlag } from '../goods/flags';
 import { api, type OrderDetail, type OrderStatus } from '../lib/api';
-import { date, money, STATUS } from '../lib/format';
-import { haptic, openExternal } from '../lib/telegram';
+import { asGood, date, LIVE, money, STATUS } from '../lib/format';
+import { haptic } from '../lib/telegram';
 
-const IS_IOS = /iPhone|iPad/.test(navigator.userAgent);
-const LIVE: OrderStatus[] = ['pending_payment', 'paid', 'processing'];
+const INPUT_LABEL: Record<string, string> = { login: 'Логин', account: 'Аккаунт' };
 
-function Progress({ order }: { order: OrderDetail }) {
-  const waitsForSms = order.status === 'processing' && order.delivery !== null;
-  const text = waitsForSms
-    ? 'Введите номер в сервисе и запросите код. SMS появится здесь.'
-    : order.fulfillment_type === 'manual'
-      ? 'Оператор выполняет заказ. Обычно это 5–60 минут, результат придёт сюда и в чат с ботом.'
-      : 'Получаем ваш товар, это займёт несколько секунд.';
+function Steps({ order }: { order: OrderDetail }) {
+  const manual = order.fulfillment_type === 'manual';
+  const steps = [
+    { title: 'Оплата получена', done: true },
+    {
+      title: manual ? 'Оператор выполняет заказ' : 'Получаем ваш товар',
+      text: manual
+        ? 'Обычно это 5–60 минут. Можно закрыть магазин: результат придёт сюда и в чат с ботом.'
+        : 'Это займёт несколько секунд.',
+      now: true,
+    },
+    { title: 'Готово' },
+  ];
   return (
-    <div role="status" className="flex items-center gap-3 rounded-2xl bg-card p-4">
-      <LoaderCircle aria-hidden className="size-6 shrink-0 animate-spin text-accent" />
-      <p className="text-[16px] leading-snug">{text}</p>
-    </div>
+    <ol role="status" className="rounded-[28px] bg-s1 p-5">
+      {steps.map((step, index) => (
+        <li key={step.title} className="relative flex gap-4 pb-7 last:pb-0">
+          {index < steps.length - 1 && (
+            <span
+              aria-hidden
+              className={`absolute top-8 bottom-1 left-[13px] w-0.5 rounded-full ${step.done ? 'bg-ink' : 'bg-s3'}`}
+            />
+          )}
+          <span
+            aria-hidden
+            className={`grid size-7 shrink-0 place-items-center rounded-full ${step.done ? 'bg-ink text-black' : step.now ? 'border-2 border-ink' : 'bg-s3'}`}
+          >
+            {step.done && <Check className="size-4" strokeWidth={3.2} />}
+            {step.now && <span className="size-2.5 animate-pulse rounded-full bg-ink" />}
+          </span>
+          <span className="pt-0.5">
+            <span
+              className={`block text-[17px] leading-tight font-semibold ${step.done || step.now ? '' : 'text-mute'}`}
+            >
+              {step.title}
+            </span>
+            {step.text && <span className="block pt-1.5 text-[15px] leading-snug text-mute">{step.text}</span>}
+          </span>
+        </li>
+      ))}
+    </ol>
   );
 }
+
+function Done() {
+  return (
+    <p className="flex items-center justify-center gap-2 text-[17px] font-semibold text-ok">
+      <svg aria-hidden viewBox="0 0 24 24" className="size-6 animate-pop">
+        <circle cx="12" cy="12" r="12" fill="currentColor" />
+        <path
+          d="M6.8 12.4l3.6 3.6 6.8-7.4"
+          pathLength={1}
+          className="animate-draw fill-none stroke-black stroke-[2.6] [stroke-dasharray:1]"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+      Готово
+    </p>
+  );
+}
+
+const Message = ({ children }: { children: ReactNode }) => (
+  <p className="rounded-[24px] bg-s1 p-5 text-[16px] leading-snug">{children}</p>
+);
 
 export function OrderPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ['order', id],
     queryFn: () => api<OrderDetail>('GET', `/orders/${encodeURIComponent(id)}`),
     staleTime: 0,
-    refetchInterval: ({ state }) => (state.data && LIVE.includes(state.data.status) ? 3000 : false),
+    refetchInterval: ({ state: { data } }) => {
+      if (!data || !LIVE.includes(data.status)) return false;
+      // Instant goods arrive in a second or two, everything else takes minutes.
+      return data.status !== 'pending_payment' && data.fulfillment_type === 'auto' ? 1200 : 3000;
+    },
   });
   const order = query.data;
 
+  const [justArrived, setJustArrived] = useState(false);
   const previous = useRef<OrderStatus>(undefined);
   useEffect(() => {
-    if (previous.current && previous.current !== order?.status && order?.status === 'completed') haptic.success();
+    if (previous.current && previous.current !== order?.status) {
+      void queryClient.invalidateQueries({ queryKey: ['orders'] });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (order?.status === 'completed') {
+        haptic.success();
+        setJustArrived(true);
+      }
+    }
     previous.current = order?.status;
-  }, [order?.status]);
+  }, [order?.status, queryClient]);
 
   if (query.error && !order) return <LoadError error={query.error} retry={() => void query.refetch()} />;
   if (!order) return <Skeleton rows={4} />;
-  const { delivery } = order;
 
+  const good = asGood(order);
+  const kind = kindOf(good);
+  const { text: variant } = splitFlag(order.variant_title);
+  const inWork = order.status === 'paid' || order.status === 'processing';
   return (
     <>
-      <header className="flex items-center gap-4 px-1">
-        <ProductIcon icon={order.icon} color={order.color} title={order.product_title} large />
-        <div className="min-w-0">
-          <h1 className="text-[24px] leading-tight font-bold">{order.product_title}</h1>
-          <p className="text-[16px] text-hint">{order.variant_title}</p>
-        </div>
-      </header>
+      {justArrived && <Confetti />}
+      <div>
+        <Stage small good={good} label={kind === 'sim' || kind === 'card' ? order.variant_title : undefined} />
+        <h1 className="pt-6 text-center text-[24px] leading-[1.12] font-bold tracking-[-0.025em] text-balance">
+          {order.product_title}
+        </h1>
+        <p className="pt-1 text-center text-[16px] text-mute">{variant}</p>
+        {order.status === 'completed' && (
+          <div className="pt-4">
+            <Done />
+          </div>
+        )}
+      </div>
 
       {order.status === 'pending_payment' && <Checkout order={order} />}
-
-      {(order.status === 'paid' || order.status === 'processing') && <Progress order={order} />}
-
-      {delivery && order.status !== 'refunded' && (
-        <Section title={order.status === 'completed' ? 'Ваш заказ' : 'Номер'}>
-          {delivery.qr && (
-            <div className="flex flex-col items-center gap-3 px-4 pt-5 pb-3">
-              {/* Scanners need dark modules on a light field, whatever the theme is. */}
-              <div className="rounded-2xl bg-white p-4">
-                <QRCodeSVG value={delivery.qr} size={208} level="M" title="QR-код eSIM" />
-              </div>
-            </div>
-          )}
-          {delivery.fields.map((field) => (
-            <CopyRow key={field.label} {...field} />
-          ))}
-          {delivery.note && (
-            <p className="px-4 py-3 text-[16px] leading-relaxed whitespace-pre-line [overflow-wrap:anywhere]">
-              {delivery.note}
-            </p>
-          )}
-          {delivery.qr && IS_IOS && (
-            <div className="p-4 pt-1">
-              <Button
-                variant="plain"
-                onClick={() =>
-                  openExternal(
-                    `https://esimsetup.apple.com/esim_qrcode_provisioning?carddata=${encodeURIComponent(delivery.qr ?? '')}`,
-                  )
-                }
-              >
-                Установить на этот iPhone
-              </Button>
-            </div>
-          )}
-        </Section>
-      )}
+      {inWork && !order.delivery && <Steps order={order} />}
+      {order.delivery && order.status !== 'refunded' && <Ticket order={order} delivery={order.delivery} />}
 
       {order.status === 'cancelled' && (
-        <p className="rounded-2xl bg-card p-4 text-[16px] leading-snug">
+        <Message>
           Заказ отменён, деньги не списаны. Если вы всё-таки успели заплатить, мы выполним его, как только придёт
           платёж.
-        </p>
+        </Message>
       )}
       {order.status === 'refunded' && (
-        <p className="rounded-2xl bg-card p-4 text-[16px] leading-snug">
+        <Message>
           {order.refunded_to === 'original'
             ? 'Stars вернулись на ваш счёт в Telegram.'
             : 'Деньги вернулись на баланс в профиле. Ими можно оплатить любой заказ.'}
-        </p>
+        </Message>
       )}
 
-      <Section title={`Заказ №${order.id}`}>
-        <Row
-          title="Статус"
-          end={<span className={`font-medium ${STATUS[order.status].tone}`}>{STATUS[order.status].label}</span>}
-        />
-        <Row title="Сумма" end={money(order.amount, order.currency)} />
-        <Row title="Создан" end={<span className="text-hint">{date(order.created_at)}</span>} />
-        {Object.entries(order.input_data).map(([key, value]) => (
-          <Row
-            key={key}
-            title={key === 'login' ? 'Логин' : key === 'account' ? 'Аккаунт' : 'Данные'}
-            end={<span className="min-w-0 break-all">{value}</span>}
-          />
-        ))}
-      </Section>
+      {order.status !== 'pending_payment' && (
+        <Section title={`Заказ №${order.id}`}>
+          <dl className="px-4 py-2 text-[16px]">
+            {[
+              ['Статус', STATUS[order.status].label],
+              ['Сумма', money(order.amount, order.currency)],
+              ['Создан', date(order.created_at)],
+              ...Object.entries(order.input_data).map(([key, value]) => [INPUT_LABEL[key] ?? 'Данные', value]),
+            ].map(([label, value]) => (
+              <div key={label} className="flex justify-between gap-6 border-b border-line py-3 last:border-b-0">
+                <dt className="shrink-0 text-mute">{label}</dt>
+                <dd className="min-w-0 text-right font-medium [overflow-wrap:anywhere]">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </Section>
+      )}
+      {order.status === 'pending_payment' && Object.keys(order.input_data).length > 0 && (
+        <Section>
+          {Object.entries(order.input_data).map(([key, value]) => (
+            <Row
+              key={key}
+              title={<span className="text-mute">{INPUT_LABEL[key] ?? 'Данные'}</span>}
+              end={<span className="min-w-0 font-medium break-all">{value}</span>}
+            />
+          ))}
+        </Section>
+      )}
 
       {!LIVE.includes(order.status) && (
-        <Button variant="plain" onClick={() => navigate('/')}>
-          Вернуться в магазин
-        </Button>
+        <div className="flex gap-2.5">
+          <Button variant="plain" onClick={() => navigate('/', { viewTransition: true })}>
+            В магазин
+          </Button>
+          {order.product_slug && (
+            <Button onClick={() => navigate(`/product/${order.product_slug}`, { viewTransition: true })}>
+              {order.status === 'completed' ? 'Купить ещё' : 'Заказать снова'}
+            </Button>
+          )}
+        </div>
       )}
     </>
   );

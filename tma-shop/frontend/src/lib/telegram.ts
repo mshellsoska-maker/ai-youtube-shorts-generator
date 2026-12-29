@@ -8,20 +8,30 @@ import {
   openTelegramLink,
   retrieveRawInitData,
   shareURL,
-  themeParams,
+  swipeBehavior,
   viewport,
 } from '@telegram-apps/sdk-react';
+
+const BLACK = '#000000';
 
 /** Set up the SDK. Throws outside Telegram, where no launch parameters exist. */
 export function initTelegram(): void {
   init();
-  themeParams.mountSync.ifAvailable();
-  themeParams.bindCssVars.ifAvailable();
+  // The shop is always black, whatever theme the customer uses, so Telegram's own bars join it.
   miniApp.mountSync.ifAvailable();
-  miniApp.setHeaderColor.ifAvailable('secondary_bg_color');
-  miniApp.setBackgroundColor.ifAvailable('secondary_bg_color');
+  if (miniApp.setHeaderColor.isAvailable() && miniApp.setHeaderColor.supports.rgb()) miniApp.setHeaderColor(BLACK);
+  miniApp.setBackgroundColor.ifAvailable(BLACK);
+  miniApp.setBottomBarColor.ifAvailable(BLACK);
   backButton.mount.ifAvailable();
   viewport.expand.ifAvailable();
+  if (viewport.mount.isAvailable())
+    viewport.mount().then(
+      () => viewport.bindCssVars.ifAvailable(),
+      () => undefined, // old clients do not answer; CSS then falls back to env(safe-area-inset-*)
+    );
+  // Scrolling a list down must not close the shop.
+  swipeBehavior.mount.ifAvailable();
+  swipeBehavior.disableVertical.ifAvailable();
   miniApp.ready.ifAvailable();
 }
 

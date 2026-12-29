@@ -1,7 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { ChevronDown } from 'lucide-react';
+import { useState, type FormEvent, type ReactNode, type SelectHTMLAttributes } from 'react';
 
-import { Button, ErrorText, LoadError, Row, Section, Segmented, Skeleton } from '../components/ui';
+import {
+  Button,
+  CopyButton,
+  ErrorText,
+  LoadError,
+  PageTitle,
+  Row,
+  Section,
+  Segmented,
+  Skeleton,
+} from '../components/ui';
+import { Good } from '../goods/Good';
+import { splitFlag } from '../goods/flags';
 import {
   api,
   type AdminOrder,
@@ -11,11 +24,32 @@ import {
   type Me,
   type Report,
 } from '../lib/api';
-import { money, plural, STATUS } from '../lib/format';
+import { asGood, money, plural, STATUS } from '../lib/format';
 import { haptic } from '../lib/telegram';
 
 const GATEWAYS: Record<string, string> = { stars: 'Stars', crypto: 'Crypto', balance: 'Баланс', sbp: 'СБП' };
-const inputClass = 'min-h-11 w-full min-w-0 rounded-xl bg-fill px-3 placeholder:text-hint';
+const inputClass =
+  'min-h-12 w-full min-w-0 rounded-2xl bg-s2 px-4 outline-2 -outline-offset-2 outline-transparent ' +
+  'placeholder:text-mute focus-visible:outline-ink focus-visible:-outline-offset-2';
+
+function Select({ className = '', ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <span className={`relative block ${className}`}>
+      <select {...rest} className={`${inputClass} appearance-none truncate pr-12 text-ink`} />
+      <ChevronDown aria-hidden className="pointer-events-none absolute top-3.5 right-4 size-5 text-mute" />
+    </span>
+  );
+}
+
+/** Native disclosure with our own chevron. */
+function Summary({ children }: { children: ReactNode }) {
+  return (
+    <summary className="flex min-h-[60px] list-none items-center gap-3 px-4 py-3 text-[16px] font-medium [&::-webkit-details-marker]:hidden">
+      <span className="min-w-0 flex-1">{children}</span>
+      <ChevronDown aria-hidden className="size-5 shrink-0 text-mute transition-transform in-open:rotate-180" />
+    </summary>
+  );
+}
 
 function useCurrency(): string {
   return useQuery({ queryKey: ['me'], queryFn: () => api<Me>('GET', '/me') }).data?.currency ?? 'USD';
@@ -57,10 +91,11 @@ function Stats() {
       <ErrorText error={error} />
       {data && (
         <>
-          <div className="px-1">
-            <p className="text-[40px] leading-tight font-bold tabular-nums">{money(data.revenue, currency)}</p>
-            <p className="text-[16px] text-hint">
-              выручка, из неё прибыль {money(data.profit, currency)} ·{' '}
+          <div className="py-4 text-center">
+            <p className="text-[64px] leading-none font-bold tracking-[-0.05em]">{money(data.revenue, currency)}</p>
+            <p className="pt-3 text-[16px] text-mute">
+              выручка, из неё прибыль <span className="font-semibold text-ink">{money(data.profit, currency)}</span>
+              <br />
               {plural(data.orders, 'заказ', 'заказа', 'заказов')}
             </p>
           </div>
@@ -90,22 +125,25 @@ function QueueItem({ order }: { order: AdminOrder }) {
   const complete = useAdminAction(() => api('POST', `${path}/complete`, { text }));
   const refund = useAdminAction(() => api('POST', `${path}/refund`));
   return (
-    <article className="flex flex-col gap-3 border-line p-4 not-last:border-b">
-      <div>
-        <h3 className="text-[17px] font-semibold">
-          №{order.id} · {order.product_title}, {order.variant_title}
-        </h3>
-        <p className="text-[15px] text-hint">
-          {money(order.amount, order.currency)} · {STATUS[order.status].label}
-          {order.admin_id ? ' · в работе' : ''}
-        </p>
-        {Object.entries(order.input_data).map(([key, value]) => (
-          <p key={key} className="text-[16px] break-all select-all">
-            {value}
-          </p>
-        ))}
-        {order.error && <p className="text-[15px] text-danger [overflow-wrap:anywhere]">{order.error}</p>}
+    <article className="flex flex-col gap-3 rounded-[24px] bg-s1 p-4">
+      <div className="flex items-center gap-3.5">
+        <Good good={asGood(order)} className="h-13 w-14 shrink-0" />
+        <div className="min-w-0">
+          <h3 className="text-[17px] leading-tight font-semibold">{order.product_title}</h3>
+          <p className="pt-1 text-[15px] leading-snug text-mute">{splitFlag(order.variant_title).text}</p>
+        </div>
       </div>
+      <p className="text-[15px] text-mute">
+        №{order.id} · {money(order.amount, order.currency)} · {STATUS[order.status].label}
+        {order.admin_id ? ' · в работе' : ''}
+      </p>
+      {Object.entries(order.input_data).map(([key, value]) => (
+        <div key={key} className="flex items-center gap-3 rounded-2xl bg-s2 py-1.5 pr-1.5 pl-4">
+          <p className="min-w-0 flex-1 text-[16px] font-medium break-all select-all">{value}</p>
+          <CopyButton label="данные клиента" value={value} />
+        </div>
+      ))}
+      {order.error && <p className="text-[15px] text-bad [overflow-wrap:anywhere]">{order.error}</p>}
       {!order.admin_id && (
         <Button variant="plain" onClick={() => take.mutate(undefined)} busy={take.isPending}>
           Взять в работу
@@ -118,7 +156,7 @@ function QueueItem({ order }: { order: AdminOrder }) {
         value={text}
         maxLength={3000}
         onChange={(event) => setText(event.target.value)}
-        className={`${inputClass} py-2`}
+        className={`${inputClass} resize-none py-3`}
       />
       <Button onClick={() => complete.mutate(undefined)} busy={complete.isPending} disabled={!text.trim()}>
         Выполнить и отправить клиенту
@@ -144,13 +182,13 @@ function Queue() {
   if (error) return <LoadError error={error} retry={() => void refetch()} />;
   if (!data) return <Skeleton rows={3} />;
   return (
-    <Section>
+    <div className="flex flex-col gap-3">
       {data.length === 0 ? (
-        <p className="p-4 text-[16px] text-hint">Все заказы выполнены.</p>
+        <p className="py-14 text-center text-[17px] text-mute">Все заказы выполнены</p>
       ) : (
         data.map((order) => <QueueItem key={order.id} order={order} />)
       )}
-    </Section>
+    </div>
   );
 }
 
@@ -183,7 +221,12 @@ function Markup() {
           onChange={(event) => setValue(event.target.value)}
           className={`${inputClass} flex-1`}
         />
-        <Button type="submit" className="w-auto! shrink-0" busy={save.isPending} disabled={!value}>
+        <Button
+          type="submit"
+          className="min-h-12! w-auto! shrink-0 text-[15px]!"
+          busy={save.isPending}
+          disabled={!value}
+        >
           Сохранить
         </Button>
       </form>
@@ -210,12 +253,12 @@ function VariantEditor({ variant }: { variant: AdminVariant }) {
     <div className="flex flex-col gap-2 border-t border-line px-4 py-3">
       <div className="flex items-baseline justify-between gap-3">
         <p className="min-w-0 text-[16px]">
-          {variant.title} <span className="text-hint">{variant.subtitle}</span>
+          {variant.title} <span className="text-mute">{variant.subtitle}</span>
         </p>
         <p className="shrink-0 font-medium">{money(variant.price, currency)}</p>
       </div>
       <div className="flex items-center gap-2">
-        <label htmlFor={`cost-${variant.id}`} className="shrink-0 text-[15px] text-hint">
+        <label htmlFor={`cost-${variant.id}`} className="shrink-0 text-[15px] text-mute">
           Закупка
         </label>
         <input
@@ -228,14 +271,14 @@ function VariantEditor({ variant }: { variant: AdminVariant }) {
         />
         <Button
           variant="plain"
-          className="min-h-11! w-auto! shrink-0"
+          className="min-h-12! w-auto! shrink-0 bg-s3 text-[15px]!"
           busy={patch.isPending}
           onClick={() => patch.mutate({ is_active: !variant.is_active })}
         >
           {variant.is_active ? 'Скрыть' : 'Показать'}
         </Button>
       </div>
-      {!variant.is_available && <p className="text-[14px] text-hint">Поставщик снял с продажи</p>}
+      {!variant.is_available && <p className="text-[14px] text-mute">Поставщик снял с продажи</p>}
       {variant.stock !== null && (
         <>
           <textarea
@@ -244,7 +287,7 @@ function VariantEditor({ variant }: { variant: AdminVariant }) {
             rows={2}
             value={keys}
             onChange={(event) => setKeys(event.target.value)}
-            className={`${inputClass} py-2`}
+            className={`${inputClass} resize-none py-3`}
           />
           <Button variant="plain" disabled={!keys.trim()} busy={load.isPending} onClick={() => load.mutate(undefined)}>
             Загрузить ключи
@@ -269,7 +312,7 @@ function Field({
   inputMode?: 'decimal';
 }) {
   return (
-    <label className="block text-[15px] text-hint">
+    <label className="block text-[15px] text-mute">
       {label}
       <input name={name} {...rest} className={`${inputClass} mt-1 text-ink`} />
     </label>
@@ -292,7 +335,7 @@ function FormShell({
   };
   return (
     <details className="border-t border-line first:border-t-0">
-      <summary className="min-h-12 cursor-pointer px-4 py-3 text-[16px] font-medium text-accent">{title}</summary>
+      <Summary>{title}</Summary>
       <form onSubmit={submit} className="flex flex-col gap-3 px-4 pb-4">
         {children}
       </form>
@@ -321,12 +364,12 @@ function NewVariant({ product }: { product: AdminProduct }) {
       <Field name="title" label="Название" placeholder="1 месяц" required />
       <Field name="subtitle" label="Пояснение" placeholder="На ваш аккаунт" />
       <Field name="cost" label="Закупочная цена" inputMode="decimal" required />
-      <label className="block text-[15px] text-hint">
+      <label className="block text-[15px] text-mute">
         Выдача
-        <select name="type" className={`${inputClass} mt-1 text-ink`}>
+        <Select name="type" className="mt-1.5">
           <option value="auto">Автоматически, ключ со склада</option>
           <option value="manual">Вручную, через оператора</option>
-        </select>
+        </Select>
       </label>
       <Field name="label" label="Что спросить у клиента" placeholder="Например: логин или ссылка" />
       <Button type="submit" busy={create.isPending}>
@@ -345,14 +388,14 @@ function ProductEditor({ product }: { product: AdminProduct }) {
       className="border-line not-last:border-b"
       onToggle={(event) => event.target === event.currentTarget && setOpen(event.currentTarget.open)}
     >
-      <summary className="min-h-14 cursor-pointer px-4 py-3.5 text-[16px]">
+      <Summary>
         {product.title}
-        <span className="text-hint">
+        <span className="text-mute">
           {' '}
           · {plural(product.variants.length, 'вариант', 'варианта', 'вариантов')}
           {product.is_active ? '' : ' · скрыт'}
         </span>
-      </summary>
+      </Summary>
       {open && (
         <>
           <div className="px-4 pb-3">
@@ -387,19 +430,15 @@ function Catalog() {
   if (!categories.data || !category) return <Skeleton rows={4} />;
   return (
     <div className="flex flex-col gap-4">
-      <label className="block px-1 text-[15px] text-hint">
+      <label className="block text-[15px] text-mute">
         Категория
-        <select
-          value={category}
-          onChange={(event) => setChosen(event.target.value)}
-          className="mt-1 min-h-12 w-full rounded-xl bg-card px-3 text-ink"
-        >
+        <Select value={category} onChange={(event) => setChosen(event.target.value)} className="mt-1.5">
           {categories.data.map((item) => (
             <option key={item.slug} value={item.slug}>
               {item.title}
             </option>
           ))}
-        </select>
+        </Select>
       </label>
       {products.error && <ErrorText error={products.error} />}
       {products.isPending ? (
@@ -434,7 +473,9 @@ export function AdminPage() {
   const [tab, setTab] = useState<'queue' | 'stats' | 'catalog'>('queue');
   return (
     <>
-      <h1 className="px-1 text-[28px] leading-tight font-bold">Админ-панель</h1>
+      <div className="pt-2">
+        <PageTitle>Управление</PageTitle>
+      </div>
       <Segmented
         label="Раздел"
         value={tab}

@@ -113,6 +113,8 @@ class OrderOut(BaseModel):
     status: OrderStatus
     product_title: str
     variant_title: str
+    product_slug: str
+    category: str
     icon: str
     color: str
     fulfillment_type: FulfillmentType

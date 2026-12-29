@@ -39,6 +39,7 @@ export interface Variant {
   subtitle: string;
   fulfillment_type: FulfillmentType;
   in_stock: boolean;
+  attributes: { gb?: number; days?: number; months?: number };
   input_fields: InputField[];
   price: Price;
 }
@@ -63,6 +64,9 @@ export interface Order {
   status: OrderStatus;
   product_title: string;
   variant_title: string;
+  /** Empty for orders whose product was deleted before the shop started to remember it. */
+  product_slug: string;
+  category: string;
   icon: string;
   color: string;
   fulfillment_type: FulfillmentType;

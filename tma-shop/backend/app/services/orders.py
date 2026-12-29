@@ -96,7 +96,7 @@ class OrderService:
                     Product.is_active.is_(True),
                     Category.is_active.is_(True),
                 )
-                .options(joinedload(ProductVariant.product))
+                .options(joinedload(ProductVariant.product).joinedload(Product.category))
             )
             if variant is None:
                 raise NotFoundError("Товар больше не продаётся")
@@ -111,6 +111,8 @@ class OrderService:
                 variant_title=variant.title,
                 icon=product.icon,
                 color=product.color,
+                category=product.category.slug,
+                product_slug=product.slug,
                 provider=variant.provider,
                 sku=variant.sku,
                 fulfillment_type=variant.fulfillment_type,

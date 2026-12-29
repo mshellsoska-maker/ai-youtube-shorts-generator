@@ -1,8 +1,10 @@
 import { ReceiptText, Store, UserRound } from 'lucide-react';
 import { useEffect } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, ScrollRestoration, useLocation, useNavigate } from 'react-router-dom';
 
 import { backButton, haptic } from '../lib/telegram';
+import { useNewYear } from '../season/season';
+import { Snow } from '../season/Snow';
 
 const TABS = [
   { to: '/', label: 'Магазин', Icon: Store },
@@ -13,12 +15,8 @@ const TABS = [
 export function Layout() {
   const { pathname, key } = useLocation();
   const navigate = useNavigate();
+  const newYear = useNewYear();
   const isTab = TABS.some((tab) => tab.to === pathname);
-
-  useEffect(() => {
-    // Braces matter: new browsers return a promise from scrollTo, and React would call it as a cleanup.
-    window.scrollTo(0, 0);
-  }, [pathname]);
 
   useEffect(() => {
     if (isTab) {
@@ -34,31 +32,35 @@ export function Layout() {
 
   return (
     <>
+      {newYear && pathname !== '/admin' && <Snow soft={pathname !== '/'} />}
       <main
-        className={`mx-auto flex max-w-xl flex-col gap-6 px-4 pt-4 ${isTab ? 'pb-[calc(88px+env(safe-area-inset-bottom))]' : 'pb-36'}`}
+        className={`relative z-10 mx-auto flex max-w-xl flex-col gap-8 px-4 pt-4 ${isTab ? 'pb-[calc(116px+var(--safe-bottom))]' : 'pb-[calc(132px+var(--safe-bottom))]'}`}
       >
         <Outlet />
       </main>
       {isTab && (
-        <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-card pb-[env(safe-area-inset-bottom)]">
-          <div className="mx-auto flex max-w-xl">
+        <nav className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex justify-center bg-linear-to-t from-black to-transparent px-4 pt-8 pb-[calc(14px+var(--safe-bottom))]">
+          <div className="pointer-events-auto flex w-full max-w-[340px] rounded-full bg-s2 p-1.5 shadow-[inset_0_1px_0_rgb(255_255_255/0.08)]">
             {TABS.map(({ to, label, Icon }) => (
               <NavLink
                 key={to}
                 to={to}
                 end
+                viewTransition
                 onClick={haptic.select}
                 className={({ isActive }) =>
-                  `flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-[13px] font-medium ${isActive ? 'text-accent' : 'text-hint'}`
+                  `flex min-h-[52px] flex-1 flex-col items-center justify-center gap-0.5 rounded-full text-[12px] leading-none font-semibold transition-colors ${isActive ? 'bg-ink text-black' : 'text-mute'}`
                 }
               >
-                <Icon aria-hidden className="size-6" strokeWidth={1.8} />
+                <Icon aria-hidden className="size-[22px]" strokeWidth={2} />
                 {label}
               </NavLink>
             ))}
           </div>
         </nav>
       )}
+      {/* The first page of a session always has the key `default`: tell such pages apart by their address. */}
+      <ScrollRestoration getKey={({ key: id, pathname: path }) => (id === 'default' ? path : id)} />
     </>
   );
 }

@@ -4,19 +4,28 @@ import { Link } from 'react-router-dom';
 
 import { haptic } from '../lib/telegram';
 
+export function PageTitle({ children, note }: { children: ReactNode; note?: ReactNode }) {
+  return (
+    <header>
+      <h1 className="text-[34px] leading-[1.08] font-bold tracking-[-0.03em] text-balance">{children}</h1>
+      {note && <p className="pt-1.5 text-[16px] leading-snug text-mute">{note}</p>}
+    </header>
+  );
+}
+
 export function Section({ title, footer, children }: { title?: string; footer?: ReactNode; children: ReactNode }) {
   return (
     <section>
-      {title && <h2 className="px-4 pb-2 text-[15px] font-semibold text-hint">{title}</h2>}
-      <div className="overflow-hidden rounded-2xl bg-card">{children}</div>
-      {footer && <p className="px-4 pt-2 text-[13px] leading-snug text-hint">{footer}</p>}
+      {title && <h2 className="pb-3 text-[20px] font-semibold tracking-[-0.015em]">{title}</h2>}
+      <div className="overflow-hidden rounded-[24px] bg-s1">{children}</div>
+      {footer && <p className="px-1 pt-3 text-[14px] leading-snug text-mute">{footer}</p>}
     </section>
   );
 }
 
-const rowClass =
-  'relative flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left not-last:after:absolute ' +
-  'not-last:after:right-0 not-last:after:bottom-0 not-last:after:left-4 not-last:after:h-px not-last:after:bg-line';
+export const rowClass =
+  'relative flex min-h-[64px] w-full items-center gap-3.5 px-4 py-3 text-left not-last:after:absolute ' +
+  'not-last:after:right-4 not-last:after:bottom-0 not-last:after:left-4 not-last:after:h-px not-last:after:bg-line';
 
 interface RowProps {
   icon?: ReactNode;
@@ -25,25 +34,24 @@ interface RowProps {
   end?: ReactNode;
   to?: string;
   onClick?: () => void;
-  disabled?: boolean;
-  pressed?: boolean;
 }
 
-export function Row({ icon, title, subtitle, end, to, onClick, disabled, pressed }: RowProps) {
+export function Row({ icon, title, subtitle, end, to, onClick }: RowProps) {
   const content = (
     <>
       {icon}
       <span className="min-w-0 flex-1">
-        <span className="block text-[16px] leading-snug [overflow-wrap:anywhere]">{title}</span>
-        {subtitle && <span className="block text-[14px] leading-snug text-hint">{subtitle}</span>}
+        <span className="block text-[16px] leading-snug font-medium [overflow-wrap:anywhere]">{title}</span>
+        {subtitle && <span className="block pt-0.5 text-[14px] leading-snug text-mute">{subtitle}</span>}
       </span>
       {end}
-      {to && <ChevronRight aria-hidden className="size-5 shrink-0 text-hint opacity-60" />}
+      {to && <ChevronRight aria-hidden className="-mr-1 size-5 shrink-0 text-mute" />}
     </>
   );
+  const pressable = `${rowClass} transition-colors active:bg-s2`;
   if (to)
     return (
-      <Link to={to} onClick={haptic.tap} className={`${rowClass} active:bg-fill`}>
+      <Link to={to} viewTransition onClick={haptic.tap} className={pressable}>
         {content}
       </Link>
     );
@@ -51,13 +59,11 @@ export function Row({ icon, title, subtitle, end, to, onClick, disabled, pressed
     return (
       <button
         type="button"
-        disabled={disabled}
-        aria-pressed={pressed}
         onClick={() => {
-          haptic.select();
+          haptic.tap();
           onClick();
         }}
-        className={`${rowClass} active:bg-fill disabled:opacity-50 disabled:active:bg-transparent`}
+        className={pressable}
       >
         {content}
       </button>
@@ -65,52 +71,9 @@ export function Row({ icon, title, subtitle, end, to, onClick, disabled, pressed
   return <div className={rowClass}>{content}</div>;
 }
 
-export function Radio({ checked }: { checked: boolean }) {
-  return (
-    <span
-      aria-hidden
-      className={`grid size-6 shrink-0 place-items-center rounded-full border-2 ${
-        checked ? 'border-button bg-button text-on-button' : 'border-line'
-      }`}
-    >
-      {checked && <Check className="size-4" strokeWidth={3} />}
-    </span>
-  );
-}
-
-/** Flag for eSIM regions, a brand-coloured monogram for services. */
-export function ProductIcon({
-  icon,
-  color,
-  title,
-  large,
-}: {
-  icon: string;
-  color: string;
-  title: string;
-  large?: boolean;
-}) {
-  const size = large ? 'size-16 rounded-[18px] text-[34px]' : 'size-11 rounded-xl text-[24px]';
-  if (icon)
-    return (
-      <span aria-hidden className={`grid shrink-0 place-items-center bg-fill ${size}`}>
-        {icon}
-      </span>
-    );
-  return (
-    <span
-      aria-hidden
-      style={{ background: color || '#5f6b7a' }}
-      className={`grid shrink-0 place-items-center font-semibold text-white ${size}`}
-    >
-      {title.charAt(0)}
-    </span>
-  );
-}
-
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   busy?: boolean;
-  variant?: 'primary' | 'plain' | 'danger';
+  variant?: 'primary' | 'plain' | 'quiet' | 'danger';
 }
 
 export function Button({
@@ -123,9 +86,10 @@ export function Button({
   ...rest
 }: ButtonProps) {
   const look = {
-    primary: 'bg-button text-on-button',
-    plain: 'bg-fill text-accent',
-    danger: 'bg-fill text-danger',
+    primary: 'bg-ink text-black',
+    plain: 'bg-s2 text-ink',
+    quiet: 'text-mute',
+    danger: 'bg-s2 text-bad',
   }[variant];
   return (
     <button
@@ -136,23 +100,24 @@ export function Button({
         haptic.tap();
         onClick?.(event);
       }}
-      className={`flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl px-4 text-[16px] font-semibold transition-opacity active:opacity-75 disabled:opacity-50 ${look} ${className}`}
+      className={`press flex min-h-[56px] w-full items-center justify-center gap-2 rounded-full px-5 text-[17px] leading-tight font-semibold tracking-[-0.01em] disabled:opacity-40 ${look} ${className}`}
     >
-      {busy && <LoaderCircle aria-label="Загрузка" className="size-5 animate-spin" />}
+      {busy && <LoaderCircle aria-label="Загрузка" className="size-5 shrink-0 animate-spin" />}
       {children}
     </button>
   );
 }
 
+/** The main action of the screen. Content fades into black under it instead of being cut by a border. */
 export function BottomBar({ children }: { children: ReactNode }) {
   return (
-    <div className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-card px-4 pt-3 pb-[calc(12px+env(safe-area-inset-bottom))]">
-      <div className="mx-auto max-w-xl">{children}</div>
+    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 bg-linear-to-t from-black from-55% to-transparent px-4 pt-10 pb-[calc(14px+var(--safe-bottom))]">
+      <div className="pointer-events-auto mx-auto max-w-136">{children}</div>
     </div>
   );
 }
 
-export function CopyRow({ label, value }: { label: string; value: string }) {
+export function useCopy(value: string): { copied: boolean; copy: () => void } {
   const [copied, setCopied] = useState(false);
   const timer = useRef<number>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -166,30 +131,33 @@ export function CopyRow({ label, value }: { label: string; value: string }) {
     haptic.success();
     setCopied(true);
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setCopied(false), 1500);
+    timer.current = window.setTimeout(() => setCopied(false), 1600);
   };
+  return { copied, copy: () => void copy() };
+}
+
+export function CopyButton({ value, label, onPaper }: { value: string; label: string; onPaper?: boolean }) {
+  const { copied, copy } = useCopy(value);
   return (
-    <div className={rowClass}>
-      <span className="min-w-0 flex-1">
-        <span className="block text-[14px] text-hint">{label}</span>
-        <span className="block text-[17px] font-medium break-all select-all">{value}</span>
-      </span>
-      <button
-        type="button"
-        onClick={() => void copy()}
-        aria-label={copied ? 'Скопировано' : `Скопировать: ${label}`}
-        className="grid size-11 shrink-0 place-items-center rounded-xl bg-fill text-accent"
-      >
-        {copied ? <Check className="size-5" /> : <Copy className="size-5" />}
-      </button>
-    </div>
+    <button
+      type="button"
+      onClick={copy}
+      aria-label={copied ? 'Скопировано' : `Скопировать: ${label}`}
+      className={`press grid size-11 shrink-0 place-items-center rounded-full ${onPaper ? 'bg-paper-ink text-paper focus-visible:outline-paper-ink' : 'bg-s3 text-ink'}`}
+    >
+      {copied ? (
+        <Check key="done" className="size-5 animate-pop" strokeWidth={2.6} />
+      ) : (
+        <Copy className="size-[18px]" strokeWidth={2.2} />
+      )}
+    </button>
   );
 }
 
 export function ErrorText({ error }: { error: Error | null }) {
   if (!error) return null;
   return (
-    <p role="alert" className="px-4 text-[15px] leading-snug text-danger">
+    <p role="alert" className="text-[15px] leading-snug text-bad">
       {error.message}
     </p>
   );
@@ -197,23 +165,31 @@ export function ErrorText({ error }: { error: Error | null }) {
 
 export function Skeleton({ rows = 5 }: { rows?: number }) {
   return (
-    <div role="status" aria-label="Загрузка" className="animate-pulse overflow-hidden rounded-2xl bg-card">
+    <div role="status" aria-label="Загрузка" className="flex animate-pulse flex-col gap-3">
       {Array.from({ length: rows }, (_, index) => (
-        <div key={index} className={rowClass}>
-          <span className="size-11 rounded-xl bg-fill" />
-          <span className="h-4 w-2/5 rounded bg-fill" />
-        </div>
+        <span key={index} className="h-[68px] rounded-[20px] bg-s1" />
       ))}
     </div>
   );
 }
 
-export function Notice({ title, text, action }: { title: string; text: string; action?: ReactNode }) {
+export function Notice({
+  art,
+  title,
+  text,
+  action,
+}: {
+  art?: ReactNode;
+  title: string;
+  text: string;
+  action?: ReactNode;
+}) {
   return (
-    <div className="flex flex-col items-center gap-2 px-6 py-16 text-center">
-      <h1 className="text-[20px] font-semibold">{title}</h1>
-      <p className="max-w-xs text-[16px] leading-snug text-hint">{text}</p>
-      {action && <div className="mt-4 w-full max-w-xs">{action}</div>}
+    <div className="flex min-h-[60vh] flex-col items-center justify-center px-6 py-12 text-center">
+      {art}
+      <h1 className="text-[26px] leading-tight font-bold tracking-[-0.025em]">{title}</h1>
+      <p className="max-w-xs pt-2 text-[16px] leading-snug text-balance text-mute">{text}</p>
+      {action && <div className="w-full max-w-xs pt-7">{action}</div>}
     </div>
   );
 }
@@ -234,7 +210,7 @@ export function Segmented<T extends string>({
   label: string;
 }) {
   return (
-    <div role="group" aria-label={label} className="flex rounded-xl bg-fill p-0.5">
+    <div role="group" aria-label={label} className="flex rounded-full bg-s2 p-1">
       {options.map((option) => (
         <button
           key={option.value}
@@ -244,8 +220,8 @@ export function Segmented<T extends string>({
             haptic.select();
             onChange(option.value);
           }}
-          className={`min-h-10 flex-1 rounded-[10px] px-3 text-[15px] font-medium whitespace-nowrap ${
-            option.value === value ? 'bg-card shadow-sm' : 'text-hint'
+          className={`min-h-10 flex-1 rounded-full px-3 text-[15px] font-semibold whitespace-nowrap transition-colors ${
+            option.value === value ? 'bg-ink text-black' : 'text-mute'
           }`}
         >
           {option.label}
