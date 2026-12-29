@@ -1,7 +1,7 @@
 import { useEffect, useRef, type PointerEvent } from 'react';
 
 import { Good, kindOf, type GoodInfo } from '../goods/Good';
-import { useNewYear } from '../season/season';
+import { useSnow } from '../season/season';
 
 const WIDTH = { sim: 'w-[156px]', app: 'w-[140px]', card: 'w-[262px]', sms: 'w-[172px]' };
 const SMALL = { sim: 'w-[108px]', app: 'w-[104px]', card: 'w-[188px]', sms: 'w-[124px]' };
@@ -12,7 +12,7 @@ const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
 /** The thing on display. It turns under the finger, lights the dark around it and nods when its label changes. */
 export function Stage({ good, label, small }: { good: GoodInfo; label?: string; small?: boolean }) {
   const body = useRef<HTMLDivElement>(null);
-  const newYear = useNewYear();
+  const snow = useSnow();
   const width = (small ? SMALL : WIDTH)[kindOf(good)];
 
   const shown = useRef(label);
@@ -59,7 +59,7 @@ export function Stage({ good, label, small }: { good: GoodInfo; label?: string; 
         style={{ viewTransitionName: 'good' }}
       >
         <div ref={body} className="transition-transform duration-300 ease-out will-change-transform">
-          <Good good={good} label={label} snow={newYear !== null} className={`block ${width}`} />
+          <Good good={good} label={label} snow={snow} className={`block ${width}`} />
         </div>
       </div>
     </div>

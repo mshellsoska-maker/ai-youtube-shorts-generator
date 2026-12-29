@@ -8,8 +8,6 @@ import { SearchField } from '../components/SearchField';
 import { LoadError, Notice, Section } from '../components/ui';
 import { api, type Category, type Order, type ProductSummary } from '../lib/api';
 import { LIVE } from '../lib/format';
-import { Garland } from '../season/Garland';
-import { useNewYear } from '../season/season';
 
 function TilesSkeleton() {
   return (
@@ -22,7 +20,6 @@ function TilesSkeleton() {
 }
 
 export function HomePage() {
-  const newYear = useNewYear();
   const [text, setText] = useState('');
   const query = useDeferredValue(text.trim());
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => api<Category[]>('GET', '/categories') });
@@ -43,16 +40,6 @@ export function HomePage() {
   const live = orders.data?.filter((order) => LIVE.includes(order.status)).slice(0, 2) ?? [];
   return (
     <>
-      {newYear && !query && (
-        <header className="-mb-3">
-          <Garland />
-          <p className="pt-1 text-center text-[16px] font-medium text-mute">
-            {newYear.arrived ? 'С Новым годом!' : 'С наступающим!'}
-          </p>
-          <h1 className="text-center text-[64px] leading-[0.95] font-bold tracking-[-0.02em]">{newYear.year}</h1>
-        </header>
-      )}
-
       <div className="-mb-2 flex">
         <SearchField value={text} onChange={setText} label="Страна, сервис, игра" />
       </div>

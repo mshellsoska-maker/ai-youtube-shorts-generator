@@ -3,7 +3,7 @@ import { useEffect } from 'react';
 import { NavLink, Outlet, ScrollRestoration, useLocation, useNavigate } from 'react-router-dom';
 
 import { backButton, haptic } from '../lib/telegram';
-import { useNewYear } from '../season/season';
+import { useSnow } from '../season/season';
 import { Snow } from '../season/Snow';
 
 const TABS = [
@@ -15,7 +15,7 @@ const TABS = [
 export function Layout() {
   const { pathname, key } = useLocation();
   const navigate = useNavigate();
-  const newYear = useNewYear();
+  const snow = useSnow();
   const isTab = TABS.some((tab) => tab.to === pathname);
 
   useEffect(() => {
@@ -32,7 +32,7 @@ export function Layout() {
 
   return (
     <>
-      {newYear && pathname !== '/admin' && <Snow soft={pathname !== '/'} />}
+      {snow && pathname !== '/admin' && <Snow soft={pathname !== '/'} />}
       <main
         className={`relative z-10 mx-auto flex max-w-xl flex-col gap-8 px-4 pt-4 ${isTab ? 'pb-[calc(116px+var(--safe-bottom))]' : 'pb-[calc(132px+var(--safe-bottom))]'}`}
       >

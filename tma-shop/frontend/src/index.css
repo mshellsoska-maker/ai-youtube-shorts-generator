@@ -22,7 +22,6 @@
   --animate-pop: pop 0.5s var(--ease-out) both;
   --animate-draw: draw 0.45s 0.2s var(--ease-out) both;
   --animate-dot: dot 1.4s ease-in-out infinite;
-  --animate-twinkle: twinkle 2.4s ease-in-out infinite;
 
   @keyframes rise {
     from {
@@ -39,11 +38,6 @@
   @keyframes draw {
     from {
       stroke-dashoffset: 1;
-    }
-  }
-  @keyframes twinkle {
-    50% {
-      opacity: 0.38;
     }
   }
   @keyframes dot {

@@ -1,19 +1,15 @@
 import { createSetting } from '../lib/setting';
 
-/** The decorations go up on 1 December and come down after 14 January, by the customer's own calendar. */
-export function newYearSeason(now = new Date()): { year: number; arrived: boolean } | null {
+/** It snows from 1 December to 14 January, by the customer's own calendar. */
+export function isSnowSeason(now = new Date()): boolean {
   const month = now.getMonth();
-  if (month === 11) return { year: now.getFullYear() + 1, arrived: false };
-  if (month === 0 && now.getDate() <= 14) return { year: now.getFullYear(), arrived: true };
-  return null;
+  return month === 11 || (month === 0 && now.getDate() <= 14);
 }
 
-const decorations = createSetting('new-year', ['on', 'off']);
-export const setDecorations = decorations.set;
+const snow = createSetting('snow', ['on', 'off']);
+export const setSnow = snow.set;
 
-/** The current holiday, or null out of season and when the customer switched the decorations off. */
-export function useNewYear() {
-  const on = decorations.use() === 'on';
-  const season = newYearSeason();
-  return on ? season : null;
+/** False out of season and when the customer switched the snow off. */
+export function useSnow(): boolean {
+  return snow.use() === 'on' && isSnowSeason();
 }

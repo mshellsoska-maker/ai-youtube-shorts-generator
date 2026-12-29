@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Good } from '../goods/Good';
 import type { Category, ProductSummary } from '../lib/api';
 import { haptic } from '../lib/telegram';
-import { useNewYear } from '../season/season';
+import { useSnow } from '../season/season';
 
 /** Goods of every shape take about the same room in the tile. */
 const WIDTH: Record<string, string> = { esim: 'w-[54px]', giftcards: 'w-[66px]', otp: 'w-[62px]' };
@@ -12,7 +12,7 @@ const FAN = ['z-10', 'order-first -mr-6 translate-y-1.5 -rotate-12', '-ml-6 tran
 
 /** A category with its own first products as the picture: nothing to upload when the catalogue changes. */
 export function CategoryTile({ category, products }: { category: Category; products: ProductSummary[] }) {
-  const newYear = useNewYear();
+  const snow = useSnow();
   return (
     <Link
       to={`/category/${category.slug}`}
@@ -27,7 +27,7 @@ export function CategoryTile({ category, products }: { category: Category; produ
       <span aria-hidden className="flex items-end justify-center pb-4.5">
         {products.slice(0, FAN.length).map((product, index) => (
           <span key={product.slug} className={`block shrink-0 ${WIDTH[category.slug] ?? 'w-[56px]'} ${FAN[index]}`}>
-            <Good good={product} snow={newYear !== null} className="block w-full" />
+            <Good good={product} snow={snow} className="block w-full" />
           </span>
         ))}
       </span>

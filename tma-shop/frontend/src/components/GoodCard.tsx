@@ -4,7 +4,7 @@ import { Good } from '../goods/Good';
 import type { ProductSummary } from '../lib/api';
 import { haptic } from '../lib/telegram';
 import { usePriceUnit } from '../lib/usePriceUnit';
-import { useNewYear } from '../season/season';
+import { useSnow } from '../season/season';
 import { Price } from './Price';
 import { rowClass } from './ui';
 
@@ -18,11 +18,11 @@ function useFlight(product: ProductSummary) {
 
 export function GoodCard({ product }: { product: ProductSummary }) {
   const { to, style } = useFlight(product);
-  const newYear = useNewYear();
+  const snow = useSnow();
   return (
     <Link to={to} viewTransition onClick={haptic.tap} className="press block">
       <span className="block" style={style}>
-        <Good good={product} snow={newYear !== null} className="block w-full" />
+        <Good good={product} snow={snow} className="block w-full" />
       </span>
       <span className="block pt-2.5 text-[14px] leading-tight font-semibold tracking-[-0.01em]">
         {shortTitle(product.title)}

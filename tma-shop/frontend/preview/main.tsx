@@ -6,7 +6,7 @@ import { createMemoryRouter } from 'react-router-dom';
 
 import { App, queryClient, routes } from '../src/App';
 import { initTelegram } from '../src/lib/telegram';
-import { setDecorations } from '../src/season/season';
+import { setSnow } from '../src/season/season';
 import { installServer, invoiceOf, payOrder, setScenario, type Scenario } from './server';
 
 /** What the page around the phone may ask for. */
@@ -14,7 +14,7 @@ interface Open {
   type: 'open';
   path: string;
   scenario?: Scenario;
-  decor?: 'on' | 'off';
+  snow?: 'on' | 'off';
   fill?: string;
   click?: string[];
   scroll?: number;
@@ -58,9 +58,9 @@ async function find<T extends Element>(get: () => T | undefined | null): Promise
   return undefined;
 }
 
-async function open({ path, scenario = 'history', decor = 'on', fill, click = [], scroll = 0 }: Open): Promise<void> {
+async function open({ path, scenario = 'history', snow = 'on', fill, click = [], scroll = 0 }: Open): Promise<void> {
   setScenario(scenario);
-  setDecorations(decor);
+  setSnow(snow);
   queryClient.removeQueries({ queryKey: ['orders'] });
   await router.navigate('/profile', { replace: true }); // a clean copy of the page even if it is open already
   await router.navigate(path);

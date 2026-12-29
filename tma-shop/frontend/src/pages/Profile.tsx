@@ -5,18 +5,18 @@ import { Button, CopyButton, LoadError, Row, Section, Skeleton } from '../compon
 import { api, type Me } from '../lib/api';
 import { integer, money } from '../lib/format';
 import { haptic, openExternal, share } from '../lib/telegram';
-import { newYearSeason, setDecorations, useNewYear } from '../season/season';
+import { isSnowSeason, setSnow, useSnow } from '../season/season';
 
 const iconClass = 'size-[22px] shrink-0';
 
 export function ProfilePage() {
-  const decorated = useNewYear() !== null;
+  const snowing = useSnow();
   const query = useQuery({ queryKey: ['me'], queryFn: () => api<Me>('GET', '/me'), staleTime: 0 });
   if (query.error && !query.data) return <LoadError error={query.error} retry={() => void query.refetch()} />;
   if (query.isPending) return <Skeleton rows={4} />;
   const me = query.data;
   const support = me.support_contact.startsWith('@') ? `https://t.me/${me.support_contact.slice(1)}` : null;
-  const inSeason = newYearSeason() !== null;
+  const inSeason = isSnowSeason();
   return (
     <>
       <header className="pt-8 pb-2 text-center">
@@ -64,21 +64,21 @@ export function ProfilePage() {
             <button
               type="button"
               role="switch"
-              aria-checked={decorated}
+              aria-checked={snowing}
               onClick={() => {
                 haptic.select();
-                setDecorations(decorated ? 'off' : 'on');
+                setSnow(snowing ? 'off' : 'on');
               }}
               className="flex min-h-[64px] w-full items-center gap-3.5 border-b border-line px-4 text-left text-[16px] font-medium last:border-b-0"
             >
               <Snowflake aria-hidden className={iconClass} />
-              <span className="flex-1">Снег и гирлянда</span>
+              <span className="flex-1">Снег</span>
               <span
                 aria-hidden
-                className={`flex h-8 w-[52px] rounded-full p-1 transition-colors ${decorated ? 'bg-ink' : 'bg-s3'}`}
+                className={`flex h-8 w-[52px] rounded-full p-1 transition-colors ${snowing ? 'bg-ink' : 'bg-s3'}`}
               >
                 <span
-                  className={`size-6 rounded-full transition-transform duration-300 ease-out ${decorated ? 'translate-x-5 bg-black' : 'bg-mute'}`}
+                  className={`size-6 rounded-full transition-transform duration-300 ease-out ${snowing ? 'translate-x-5 bg-black' : 'bg-mute'}`}
                 />
               </span>
             </button>
