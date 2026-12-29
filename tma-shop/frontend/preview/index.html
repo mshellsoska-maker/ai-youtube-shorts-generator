@@ -220,7 +220,15 @@ paint();
   paint();
   db.collection('notes').onSnapshot((snap) => {
     const stored = new Set();
-    for (const doc of snap.docs) { stored.add(doc.id); show(doc.id, String(doc.data().text ?? '')); }
+    for (const doc of snap.docs) {
+      const { text = '', done } = doc.data();
+      stored.add(doc.id);
+      if (!names[doc.id]) continue;
+      // A note that has been dealt with makes room for the next one.
+      show(doc.id, done ? '' : String(text));
+      if (done && !notes[doc.id]) state(doc.id, `Исправлено: ${text}`);
+    }
+    keepLocal();
     paint();
     // Notes typed before the database answered, or while it was away, go in now.
     if (!snap.metadata?.fromCache) for (const id of written()) if (!stored.has(id) && !timers[id]) save(id);

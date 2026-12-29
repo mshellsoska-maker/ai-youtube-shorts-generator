@@ -3,6 +3,7 @@ import { useDeferredValue, useState } from 'react';
 
 import { CategoryTile } from '../components/CategoryTile';
 import { GoodRow } from '../components/GoodCard';
+import { MiniProfile } from '../components/MiniProfile';
 import { OrderRow } from '../components/OrderRow';
 import { SearchField } from '../components/SearchField';
 import { LoadError, Notice, Section } from '../components/ui';
@@ -40,12 +41,14 @@ export function HomePage() {
   const live = orders.data?.filter((order) => LIVE.includes(order.status)).slice(0, 2) ?? [];
   return (
     <>
-      <div className="-mb-2 flex">
+      <MiniProfile />
+
+      <div className="-my-3 flex">
         <SearchField value={text} onChange={setText} label="Страна, сервис, игра" />
       </div>
 
       {!query && live.length > 0 && (
-        <div className="-my-3 overflow-hidden rounded-[24px] bg-s1">
+        <div className="-mb-3 overflow-hidden rounded-[24px] bg-s1">
           {live.map((order) => (
             <OrderRow key={order.id} order={order} />
           ))}

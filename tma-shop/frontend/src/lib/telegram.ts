@@ -6,6 +6,7 @@ import {
   miniApp,
   openLink,
   openTelegramLink,
+  retrieveLaunchParams,
   retrieveRawInitData,
   shareURL,
   swipeBehavior,
@@ -37,6 +38,9 @@ export function initTelegram(): void {
 
 /** The signed string the backend verifies on every request. */
 export const rawInitData = (): string => retrieveRawInitData() ?? '';
+
+/** The customer's Telegram picture. Telegram leaves it out when their privacy settings hide it. */
+export const userPhoto = (): string | undefined => retrieveLaunchParams().tgWebAppData?.user?.photo_url;
 
 export const haptic = {
   tap: () => void hapticFeedback.impactOccurred.ifAvailable('light'),
