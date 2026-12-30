@@ -6,3 +6,8 @@ venv/
 output/
 *.mp4
 .DS_Store
+
+# store
+shop.toml
+shop.db*
+stock/
