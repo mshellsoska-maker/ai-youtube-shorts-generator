@@ -1,0 +1,77 @@
+{
+  "name": "verf",
+  "productName": "Verf",
+  "version": "0.1.0",
+  "description": "ИИ-агент для разработки: чат, редактор и терминал в одном окне, локально и по SSH",
+  "type": "module",
+  "main": "electron/main.js",
+  "scripts": {
+    "build": "esbuild ui/src/main.js --bundle --minify --format=esm --loader:.woff2=dataurl --outfile=ui/dist/main.js",
+    "start": "npm run build && node server/index.js",
+    "app": "npm run build && electron .",
+    "dist": "npm run build && electron-builder",
+    "test": "node --test --test-timeout=60000 test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "node-pty": "^1.1.0",
+    "openai": "^7.82.1",
+    "ssh2": "^2.0.0",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
+    "@fontsource-variable/golos-text": "^6.0.0",
+    "@fontsource-variable/jetbrains-mono": "^6.0.1",
+    "@lezer/highlight": "^1.2.5",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "codemirror": "^6.0.2",
+    "dompurify": "^3.5.2",
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "marked": "^18.4.5"
+  },
+  "private": true,
+  "license": "MIT",
+  "author": "Verf",
+  "build": {
+    "appId": "app.verf.desktop",
+    "productName": "Verf",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "server",
+      "electron",
+      "ui/index.html",
+      "ui/style.css",
+      "ui/icon.svg",
+      "ui/dist",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "**/node-pty/**"
+    ],
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.developer-tools"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "linux": {
+      "target": "AppImage",
+      "category": "Development"
+    }
+  }
+}

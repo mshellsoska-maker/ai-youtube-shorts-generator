@@ -1,0 +1,407 @@
+import '@fontsource-variable/golos-text'; import '@fontsource-variable/jetbrains-mono'; import '@xterm/xterm/css/xterm.css';
+import { marked } from 'marked';
+import DOMPurify from 'dompurify';
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import { basicSetup, EditorView } from 'codemirror';
+import { keymap } from '@codemirror/view';
+import { LanguageDescription, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { languages } from '@codemirror/language-data';
+import { tags as T } from '@lezer/highlight';
+import { icon, hero } from './art.js';
+
+const $ = (id) => document.getElementById(id);
+// Весь текст попадает в страницу как текст; разметкой считаются только собственные значки (html).
+function h(tag, props = {}, ...kids) {
+  const [name, ...cls] = tag.split('.'), el = document.createElement(name || 'div');
+  if (cls.length) el.className = cls.join(' ');
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'html') el.innerHTML = v; else if (k in el) el[k] = v; else el.setAttribute(k, v);
+  }
+  el.append(...kids.flat().filter((x) => x !== null && x !== undefined && x !== false));
+  return el;
+}
+const label = (ic, text) => [h('span', { html: icon(ic), style: 'display:flex' }), h('span', {}, text)];
+let toastTimer;
+function toast(text) { $('toast').textContent = text; $('toast').className = 'on'; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').className = ''; }, 6000); }
+const guard = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message); } };
+
+/* Связь с сервером */
+const token = location.hash.slice(1) || sessionStorage.verf || '';
+if (location.hash) { sessionStorage.verf = token; history.replaceState(null, '', '/'); }
+let sock, seq = 0, opened = false; const calls = new Map();
+function connect() {
+  sock = new WebSocket(`ws://${location.host}/`, ['verf', `t.${token}`]);
+  sock.onopen = () => { opened = true; guard(boot)(); };
+  sock.onclose = () => {
+    for (const c of calls.values()) c.reject(new Error('Связь с Verf потеряна'));
+    calls.clear(); term = null; $('p-term').replaceChildren();
+    if (opened) setTimeout(connect, 1500);
+    else $('log').replaceChildren(h('.hero', {}, h('h2', {}, 'Нет доступа'), h('p', {}, 'Откройте полный адрес, который Verf напечатал при запуске: в нём есть одноразовый ключ.')));
+  };
+  sock.onmessage = (m) => {
+    const d = JSON.parse(m.data);
+    if (d.event) return onEvent(d.event);
+    const c = calls.get(d.id); calls.delete(d.id);
+    if (d.error) c?.reject(Object.assign(new Error(d.error.message), d.error)); else c?.resolve(d.result);
+  };
+}
+const rpc = (method, params) => new Promise((resolve, reject) => {
+  if (sock.readyState !== 1) return reject(new Error('Нет связи с Verf'));
+  const id = ++seq; calls.set(id, { resolve, reject }); sock.send(JSON.stringify({ id, method, params }));
+});
+
+/* Состояние */
+const st = { providers: [], recent: [], plugins: [], schedule: [], sessions: [], cur: null, spec: null, choice: { mode: 'ask', effort: '' }, busy: '', found: null };
+const EFFORT = [['', 'Обычно'], ['low', 'Быстро'], ['medium', 'Средне'], ['high', 'Глубоко'], ['xhigh', 'Очень глубоко'], ['max', 'Максимум']];
+const MODES = [['ask', 'Спрашивать обо всём'], ['edits', 'Правки без вопросов'], ['auto', 'Полный доступ']];
+const base = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
+const where = (w) => (w.type === 'ssh' ? `${base(w.path)} на ${w.host}` : base(w.path));
+
+async function boot() {
+  Object.assign(st, await rpc('state'));
+  if (st.last) Object.assign(st.choice, st.last);
+  if (st.cur) { try { st.cur = await rpc('session.get', { id: st.cur.id }); } catch { st.cur = null; } }
+  if (!st.spec && st.recent[0]?.type === 'local') await openProject(st.recent[0]).catch(() => {});
+  draw();
+}
+function draw() { drawSessions(); drawBar(); drawLog(); drawPanel(); }
+
+function onEvent(e) {
+  if (e.type === 'sessions') { st.sessions = e.list; return drawSessions(); }
+  if (e.type === 'term') return term?.id === e.id && term.x.write(e.data);
+  if (e.type === 'term-exit') { if (term?.id === e.id) { term = null; $('p-term').replaceChildren(h('.empty', {}, h('button.btn', { onclick: guard(openTerm) }, 'Открыть терминал заново'))); } return; }
+  if (e.type === 'changed') return changed();
+  const c = st.cur;
+  if (e.type === 'state') { const s = st.sessions.find((x) => x.id === e.session); if (s) { s.running = e.running; s.title = e.title; drawSessions(); } }
+  if (!c || e.session !== c.id) return;
+  const item = c.log.find((i) => i.id === e.id);
+  switch (e.type) {
+    case 'state': c.running = e.running; c.title = e.title; if (e.usage) c.usage = e.usage; st.busy = ''; drawBar(); drawBusy(); break;
+    case 'usage': c.usage = e.usage; drawUsage(); break;
+    case 'busy': st.busy = e.tool; drawBusy(); break;
+    case 'item': st.busy = ''; if (!c.log.length) $('log').replaceChildren(); c.log.push(e.item); stick(() => { $('log').append(view(e.item)); drawBusy(); }); break;
+    case 'delta': if (item) { item.text += e.text; later(item); } break;
+    case 'output': if (item) { item.output = (item.output + e.text).slice(-20000); later(item); } break;
+    case 'patch': if (item) { Object.assign(item, e.fields); redraw(item); } break;
+    case 'drop': c.log = c.log.filter((i) => i.id !== e.id); $('i-' + e.id)?.remove(); break;
+  }
+}
+
+/* Левая колонка */
+function drawSessions() {
+  const list = st.sessions.filter((s) => !st.found || st.found.has(s.id));
+  $('sessions').replaceChildren(...(list.length ? list.map((s) => h('.s' + (s.id === st.cur?.id ? '.on' : '') + (s.running ? '.run' : ''), {},
+    h('button.t', { onclick: guard(() => openSession(s.id)) }, h('b', {}, s.title), h('small', {}, where(s.workspace) + (s.scheduled ? ', по расписанию' : ''))),
+    h('button.x', { html: icon('x'), title: 'Удалить сессию', 'aria-label': 'Удалить сессию', onclick: guard(() => removeSession(s)) })))
+    : [h('.none', {}, st.found ? 'Ничего не найдено' : 'Здесь появятся ваши сессии')]));
+}
+async function openSession(id) {
+  const s = await rpc('session.get', { id });
+  $('side').className = '';
+  await openProject(s.workspace);
+  st.cur = s; st.busy = ''; draw(); $('log').scrollTop = 1e9;
+}
+async function removeSession(s) {
+  if (!await confirmBox('Удалить сессию?', `«${s.title}» и вся переписка будут удалены. Файлы проекта останутся.`, 'Удалить')) return;
+  await rpc('session.delete', { id: s.id });
+  if (st.cur?.id === s.id) { st.cur = null; draw(); }
+}
+function newSession() { st.cur = null; st.busy = ''; $('side').className = ''; draw(); $('input').focus(); }
+
+/* Чат */
+const near = () => { const l = $('log'); return l.scrollHeight - l.scrollTop - l.clientHeight < 80; };
+function stick(fn) { const n = near(); fn(); if (n) $('log').scrollTop = 1e9; }
+const dirty = new Set();
+function later(item) { if (!dirty.size) requestAnimationFrame(() => { const all = [...dirty]; dirty.clear(); all.forEach(redraw); }); dirty.add(item); }
+function redraw(item) {
+  const old = $('i-' + item.id); if (!old) return;
+  stick(() => { const n = view(item); if (old.open !== undefined && item.status !== 'ask') n.open = old.open; const scroll = old.querySelector('pre:last-of-type'); old.replaceWith(n); if (scroll && item.status === 'run') { const p = n.querySelector('pre:last-of-type'); if (p) p.scrollTop = 1e9; } });
+}
+function drawLog() {
+  const c = st.cur, log = $('log');
+  if (c?.log.length) { log.replaceChildren(...c.log.map(view)); return drawBusy(); }
+  const ready = st.providers.some((p) => p.ready && p.id !== 'ollama') || !!st.choice.model;
+  log.replaceChildren(h('.hero', {}, h('div', { html: hero, style: 'width:100%' }), h('h2', {}, 'Что построим сегодня?'),
+    h('p', {}, !ready ? 'Сначала подключите модель: вставьте ключ любого сервиса или укажите свой сервер.' : !st.spec ? 'Откройте папку на этом компьютере или на сервере по SSH.' : 'Опишите задачу своими словами. Агент прочитает проект, внесёт правки и проверит результат.'),
+    h('.btns', {}, !ready && h('button.btn.main', { onclick: modelsBox }, 'Подключить модель'), !st.spec && h('button.btn' + (ready ? '.main' : ''), { onclick: () => projectBox() }, 'Открыть проект'))));
+}
+function drawBusy() {
+  $('busy')?.remove();
+  const c = st.cur; if (!c?.running || c.log.some((i) => i.status === 'ask')) return;
+  if (st.busy) return stick(() => $('log').append(h('.busy', { id: 'busy' }, st.busy === 'write_file' ? 'Пишет файл' : st.busy === 'edit_file' ? 'Готовит правку' : 'Готовит действие')));
+  const last = c.log.at(-1);
+  if (last?.kind === 'text' || last?.status === 'run') return;
+  stick(() => $('log').append(h('.busy', { id: 'busy' }, 'Думает')));
+}
+const NAMES = { list_dir: ['folder', 'Папка'], read_file: ['file', 'Чтение'], search: ['search', 'Поиск'], edit_file: ['pen', 'Правка'], write_file: ['pen', 'Запись'], run_command: ['term', 'Команда'] };
+const STATUS = { run: 'выполняется', ask: 'ждёт решения', ok: 'готово', fail: 'ошибка', denied: 'не выполнено' };
+function view(i) {
+  const id = 'i-' + i.id;
+  if (i.kind === 'text') return h('.m-text', { id, html: DOMPurify.sanitize(marked.parse(i.text, { gfm: true }), { FORBID_TAGS: ['style', 'form', 'input', 'button', 'img', 'svg'], FORBID_ATTR: ['style', 'id', 'class'] }) });
+  if (i.kind === 'thinking') return h('details.m-thinking', { id, hidden: !i.text }, h('summary', {}, 'Ход мысли'), h('div', {}, i.text));
+  if (i.kind !== 'tool') return h('.m-' + i.kind, { id }, i.text);
+  const a = i.input || {}, [ic, name] = NAMES[i.name] || ['plug', 'Плагин'];
+  const d = h('details.tool.' + i.status, { id, open: i.status === 'ask' || (i.name === 'run_command' && i.status === 'run') },
+    h('summary', {}, h('span', { html: icon(ic), style: 'display:flex' }), name, h('code', {}, a.command || (a.pattern ? `${a.pattern}  ${a.path || ''}` : a.path) || i.name.replace(/^mcp__/, '')), h('em', {}, STATUS[i.status])));
+  if (i.name === 'edit_file') d.append(h('pre.del', {}, a.old_text ?? ''), h('pre.add', {}, a.new_text ?? ''));
+  else if (i.name === 'write_file') d.append(h('pre.add', {}, a.content ?? ''));
+  else if (i.name === 'run_command') d.append(h('pre', {}, '$ ' + a.command));
+  else if (i.name.startsWith('mcp__')) d.append(h('pre', {}, JSON.stringify(a, null, 2)));
+  if (i.output) d.append(h('pre', {}, i.output));
+  if (i.status === 'ask') d.append(h('.btns', {}, h('button.btn.main', { onclick: guard(() => rpc('chat.answer', { call: i.id, ok: true })) }, 'Разрешить'), h('button.btn', { onclick: guard(() => rpc('chat.answer', { call: i.id, ok: false })) }, 'Отклонить')));
+  return d;
+}
+
+/* Поле ввода */
+const choice = () => st.cur || st.choice;
+function drawBar() {
+  const c = choice();
+  $('title').textContent = st.cur?.title || 'Новая сессия';
+  $('project').replaceChildren(...label(st.spec?.type === 'ssh' ? 'server' : 'folder', st.spec ? where(st.spec) : 'Открыть проект'));
+  $('project').title = st.spec?.path || ''; $('project').disabled = !!st.cur;
+  $('model').replaceChildren(...label('chip', c.model ? c.model.split('/').pop() : 'Выбрать модель')); $('model').title = c.model || '';
+  $('mode').value = c.mode; $('effort').value = c.effort || '';
+  $('send').innerHTML = icon(st.cur?.running ? 'stop' : 'up'); $('send').setAttribute('aria-label', st.cur?.running ? 'Остановить' : 'Отправить');
+  drawUsage();
+}
+function drawUsage() {
+  const u = st.cur?.usage; if (!u || !(u.input + u.output + u.cached)) { $('usage').textContent = ''; return; }
+  const n = (x) => x.toLocaleString('ru-RU');
+  const money = u.unpriced ? (u.cost ? `от $${u.cost.toFixed(4)}` : 'цена этой модели неизвестна') : `примерно $${u.cost.toFixed(4)}`;
+  $('usage').textContent = `Вход ${n(u.input)}, из кэша ${n(u.cached)}, выход ${n(u.output)} токенов, ${money}`;
+}
+async function setChoice(p) {
+  Object.assign(st.choice, p);
+  if (st.cur) { Object.assign(st.cur, p); await rpc('session.update', { id: st.cur.id, ...p }); }
+  // Полный доступ не запоминается: новая программа всегда начинает с осторожного режима.
+  const keep = { ...p }; if (keep.mode === 'auto') delete keep.mode;
+  await rpc('choice.save', keep); drawBar();
+}
+async function submit() {
+  if (st.cur?.running) return rpc('chat.stop', { id: st.cur.id });
+  const text = $('input').value.trim(); if (!text) return;
+  if (!st.spec) return projectBox();
+  if (!choice().model) return modelBox();
+  if (!st.cur) { const { provider, model, effort, mode } = st.choice; st.cur = await rpc('session.create', { workspace: st.spec, provider, model, effort, mode }); $('log').replaceChildren(); }
+  await rpc('chat.send', { id: st.cur.id, text });
+  $('input').value = ''; grow(); $('log').scrollTop = 1e9;
+}
+function grow() { const t = $('input'); t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }
+
+/* Правая часть: файлы, терминал, изменения */
+let tab = '', term = null, editor = null, file = null;
+function drawPanel() {
+  const TABS = [['files', 'folder', 'Файлы'], ['term', 'term', 'Терминал'], ['diff', 'diff', 'Изменения']];
+  $('tabs').replaceChildren(...TABS.map(([id, ic, t]) => h('button' + (tab === id ? '.on' : ''), { title: t, 'aria-label': t, disabled: !st.spec, onclick: () => { tab = tab === id ? '' : id; drawPanel(); } }, label(ic, t))));
+  $('panel').hidden = !tab || !st.spec;
+  for (const [id] of TABS) $('p-' + id).hidden = tab !== id;
+  if (!st.spec) return;
+  if (tab === 'files' && !$('tree').children.length) guard(drawTree)();
+  if (tab === 'term') { if (term) requestAnimationFrame(() => term?.fit.fit()); else guard(openTerm)(); }
+  if (tab === 'diff') guard(drawDiff)();
+}
+let changeTimer;
+function changed() {
+  clearTimeout(changeTimer);
+  changeTimer = setTimeout(guard(async () => {
+    if ($('tree').children.length) await drawTree();
+    if (tab === 'diff') await drawDiff();
+    if (file && !file.dirty) { const t = await rpc('fs.read', { spec: st.spec, path: file.path }).catch(() => null); if (t !== null && file && !file.dirty && t !== editor.state.doc.toString()) await openFile(file.path); }
+  }), 250);
+}
+const openDirs = new Set(['.']);
+async function drawTree() {
+  const spec = st.spec;
+  const build = async (dir) => {
+    const items = (await rpc('fs.list', { spec, path: dir })).filter((e) => e.name !== '.git').sort((a, b) => b.dir - a.dir || a.name.localeCompare(b.name));
+    return Promise.all(items.map(async (e) => {
+      const p = dir === '.' ? e.name : `${dir}/${e.name}`, open = openDirs.has(p);
+      const b = h('button' + (file?.path === p ? '.on' : ''), { title: p, onclick: guard(async () => { if (!e.dir) return openFile(p); if (open) openDirs.delete(p); else openDirs.add(p); await drawTree(); }) }, label(e.dir ? 'folder' : 'file', e.name));
+      return e.dir && open ? h('div', {}, b, h('.sub', {}, await build(p).catch(() => []))) : b;
+    }));
+  };
+  const nodes = await build('.');
+  if (spec !== st.spec) return;
+  $('tree').replaceChildren(...(nodes.length ? nodes : [h('.empty', {}, 'Папка пуста')]));
+  if (!file) $('code').replaceChildren(h('.empty', {}, 'Выберите файл слева'));
+}
+const colors = HighlightStyle.define([{ tag: [T.keyword, T.modifier], color: 'var(--red)' }, { tag: [T.string, T.regexp], color: 'var(--ok)' }, { tag: T.comment, color: 'var(--dim)', fontStyle: 'italic' }, { tag: [T.number, T.bool, T.null], color: 'light-dark(#8a4b00,#e8b06a)' }, { tag: [T.function(T.variableName), T.definition(T.variableName), T.typeName, T.className, T.tagName], color: 'light-dark(#0b6673,#74cbd6)' }]);
+async function openFile(path) {
+  if (file?.dirty && file.path !== path && !await confirmBox('Не сохранять правки?', `В файле ${file.path} есть несохранённые изменения.`, 'Не сохранять')) return;
+  const text = await rpc('fs.read', { spec: st.spec, path });
+  const lang = await LanguageDescription.matchFilename(languages, base(path))?.load().catch(() => null);
+  editor?.destroy();
+  file = { path, dirty: false, crlf: text.includes('\r\n') };
+  $('code').replaceChildren();
+  editor = new EditorView({ doc: text, parent: $('code'), extensions: [keymap.of([{ key: 'Mod-s', run: () => { guard(saveFile)(); return true; } }]), basicSetup, syntaxHighlighting(colors), lang || [],
+    EditorView.theme({}, { dark: matchMedia('(prefers-color-scheme: dark)').matches }), EditorView.updateListener.of((u) => { if (u.docChanged && !file.dirty) { file.dirty = true; fileBar(); } })] });
+  fileBar();
+  for (const b of $('tree').querySelectorAll('button')) b.className = b.title === path ? 'on' : '';
+}
+function fileBar() { $('filebar').replaceChildren(...(file ? [h('span', {}, file.path), h('button.btn' + (file.dirty ? '.main' : ''), { disabled: !file.dirty, onclick: guard(saveFile) }, file.dirty ? 'Сохранить' : 'Сохранено')] : [])); }
+async function saveFile() {
+  if (!file) return;
+  const f = file, doc = editor.state.doc, text = doc.toString();
+  await rpc('fs.write', { spec: st.spec, path: f.path, text: f.crlf ? text.replaceAll('\n', '\r\n') : text });
+  if (file === f) { f.dirty = !editor.state.doc.eq(doc); fileBar(); }
+}
+async function openTerm() {
+  const box = $('p-term'); box.replaceChildren();
+  const x = new Terminal({ fontFamily: '"JetBrains Mono Variable", monospace', fontSize: 13, theme: { background: '#0a2025', foreground: '#e3eeed', cursor: '#ff7a62' } }), fit = new FitAddon();
+  const t = (term = { x, fit, id: null });
+  x.loadAddon(fit); x.open(box); fit.fit();
+  t.id = await rpc('term.open', { spec: st.spec, cols: x.cols, rows: x.rows });
+  if (term !== t) return rpc('term.close', { id: t.id });
+  x.onData((data) => rpc('term.write', { id: t.id, data }).catch(() => {}));
+  x.onResize(({ cols, rows }) => rpc('term.resize', { id: t.id, cols, rows }).catch(() => {}));
+  x.focus();
+}
+new ResizeObserver(() => { if (tab === 'term') term?.fit.fit(); }).observe($('p-term'));
+async function drawDiff() {
+  const g = await rpc('git', { spec: st.spec }), box = $('p-diff');
+  if (!g.repo) return box.replaceChildren(h('.empty', {}, 'В этой папке нет репозитория Git, поэтому сравнивать не с чем.'));
+  if (!g.files.length) return box.replaceChildren(h('.empty', {}, `Изменений нет. Ветка ${g.branch}.`));
+  const cls = (l) => (l.startsWith('diff ') ? '.fhead' : /^(@@|index |--- |\+\+\+ |new file|deleted)/.test(l) ? '.hunk' : l[0] === '+' ? '.add' : l[0] === '-' ? '.del' : '');
+  box.replaceChildren(h('b', {}, `Ветка ${g.branch}`), h('ul.files', {}, g.files.map((f) => h('li', {}, h('b', {}, f.status === '??' ? 'нов' : f.status), f.path))),
+    h('pre', {}, g.diff.split('\n').slice(0, 5000).map((l) => h('div' + cls(l), {}, l.startsWith('diff ') ? l.replace(/^diff --git a\/.* b\//, '') : l || ' '))));
+}
+
+/* Окна */
+const dlg = $('dlg');
+function box(...kids) { dlg.replaceChildren(...kids.flat().filter(Boolean)); if (!dlg.open) dlg.showModal(); }
+const closeBtn = (t = 'Закрыть') => h('button.btn', { type: 'button', onclick: () => dlg.close() }, t);
+function confirmBox(title, text, yes, extra) {
+  return new Promise((res) => {
+    let ok = false;
+    box(h('h2', {}, title), h('p', {}, text), extra, h('.foot', {}, closeBtn('Отмена'), h('button.btn.main', { onclick: () => { ok = true; dlg.close(); } }, yes)));
+    dlg.addEventListener('close', () => res(ok), { once: true });
+  });
+}
+const field = (name, props = {}) => { const input = h(props.tag || 'input', props); return { input, el: h('label', {}, name, input) }; };
+
+// Подключается к серверу, по пути спрашивая про незнакомый ключ и пароль.
+async function withSsh(spec, secret, fn) {
+  try { return await fn(secret); }
+  catch (e) {
+    if (e.code === 'unknown-host') {
+      if (!await confirmBox('Доверять этому серверу?', `Первое подключение к ${e.data.host}. Сверьте отпечаток ключа с тем, что выдал хостинг или администратор.`, 'Доверять', h('.fp', {}, e.data.fingerprint))) throw new Error('Подключение отменено');
+      await rpc('ssh.trust', e.data); return withSsh(spec, secret, fn);
+    }
+    if (e.code === 'need-auth' && !secret?.asked) {
+      const pw = field('Пароль', { type: 'password', autocomplete: 'off' }), ph = field('Пароль от ключа', { type: 'password', autocomplete: 'off' });
+      if (!await confirmBox(`Вход на ${spec.host}`, `${e.message}. Пароль не сохраняется на диск.`, 'Войти', spec.keyPath ? ph.el : pw.el)) throw new Error('Подключение отменено');
+      return withSsh(spec, { asked: true, password: pw.input.value, passphrase: ph.input.value }, fn);
+    }
+    throw e;
+  }
+}
+async function openProject(spec, secret) {
+  if (JSON.stringify(st.spec) === JSON.stringify(spec)) return;
+  const r = await withSsh(spec, secret, (s) => rpc('project.open', { spec, secret: s }));
+  if (term?.id) rpc('term.close', { id: term.id }).catch(() => {});
+  term = null; editor?.destroy(); editor = null; file = null; openDirs.clear(); openDirs.add('.');
+  for (const x of ['p-term', 'tree', 'code', 'filebar', 'p-diff']) $(x).replaceChildren();
+  st.spec = r.spec; st.recent = r.recent;
+}
+function projectBox(type = 'local') {
+  const bad = h('.bad'), body = h('div');
+  const go = async (spec, secret) => { try { await openProject(spec, secret); dlg.close(); draw(); $('input').focus(); } catch (e) { projectBox(type); dlg.querySelector('.bad').textContent = e.message; } };
+  const seg = h('.seg', {}, [['local', 'Этот компьютер'], ['ssh', 'Сервер по SSH']].map(([id, t]) => h('button' + (id === type ? '.on' : ''), { onclick: () => projectBox(id) }, t)));
+  const recent = st.recent.filter((r) => r.type === type);
+  const rec = recent.length ? [h('label', {}, 'Недавние'), h('.pick', {}, recent.map((r) => h('button', { onclick: () => go(r) }, h('span', {}, r.path), r.type === 'ssh' && h('small', {}, `${r.user}@${r.host}`))))] : [];
+  const browser = async (spec, secret) => {
+    try {
+      const r = await rpc('browse', { spec, secret }), nav = (path) => browser({ ...spec, path }, secret), path = field('Папка', { value: r.path });
+      path.input.onkeydown = (e) => { if (e.key === 'Enter') nav(path.input.value); };
+      body.replaceChildren(path.el, h('.pick', {}, r.parent !== r.path && h('button', { onclick: () => nav(r.parent) }, 'На уровень выше'), r.dirs.map((d) => h('button', { onclick: () => nav(r.path.replace(/[\\/]$/, '') + (r.path.includes('\\') ? '\\' : '/') + d) }, d))),
+        h('.foot', {}, closeBtn('Отмена'), h('button.btn.main', { onclick: () => go({ ...spec, path: path.input.value }, secret) }, 'Открыть эту папку')));
+      bad.textContent = '';
+    } catch (e) { bad.textContent = e.message; }
+  };
+  box(h('h2', {}, 'Открыть проект'), seg, rec, body, bad);
+  if (type === 'local') return browser({ type: 'local' });
+  const f = { host: field('Адрес сервера', { placeholder: 'example.com' }), port: field('Порт', { type: 'number', value: 22 }), user: field('Пользователь', { placeholder: 'deploy' }), keyPath: field('Файл ключа', { placeholder: '~/.ssh/id_ed25519' }), password: field('Пароль', { type: 'password', autocomplete: 'off' }) };
+  body.replaceChildren(h('.two', {}, f.host.el, f.port.el, f.user.el, f.keyPath.el), f.password.el, h('p', {}, 'Нужен ключ или пароль. Если оставить оба поля пустыми, используется SSH-агент. Пароль на диск не сохраняется.'),
+    h('.foot', {}, closeBtn('Отмена'), h('button.btn.main', { onclick: async () => {
+      const spec = { type: 'ssh', host: f.host.input.value.trim(), port: Number(f.port.input.value) || 22, user: f.user.input.value.trim(), ...(f.keyPath.input.value.trim() && { keyPath: f.keyPath.input.value.trim() }) };
+      if (!spec.host || !spec.user) { bad.textContent = 'Укажите адрес и пользователя'; return; }
+      bad.textContent = 'Подключаюсь…';
+      try {
+        let used = f.password.input.value ? { password: f.password.input.value } : {};
+        await withSsh(spec, used, (s) => { used = s; return rpc('browse', { spec, secret: s }); });
+        box(h('h2', {}, `Папка на ${spec.host}`), body, bad); await browser(spec, used);
+      } catch (e) { projectBox('ssh'); dlg.querySelector('.bad').textContent = e.message; }
+    } }, 'Подключиться')));
+}
+function modelsBox() {
+  box(h('h2', {}, 'Модели'), h('p', {}, 'Ключи хранятся только на этом компьютере. Платите напрямую сервису, по его ценам.'),
+    st.providers.map((p) => {
+      const input = h('input', { type: p.editable ? 'text' : 'password', placeholder: p.editable ? 'http://адрес:порт/v1' : p.hasKey ? 'Ключ сохранён' : 'Вставьте ключ', value: p.editable ? p.url : '', autocomplete: 'off', 'aria-label': p.name });
+      const key = p.id === 'custom' && h('input', { type: 'password', placeholder: p.hasKey ? 'Ключ сохранён' : 'Ключ, если нужен', autocomplete: 'off', 'aria-label': 'Ключ своего сервера' });
+      const save = guard(async () => { const v = input.value.trim(); if (!p.editable && !v) return; Object.assign(st, await rpc('provider.save', p.editable ? { id: p.id, url: v, ...(key?.value && { key: key.value }) } : { id: p.id, key: v })); lists.delete(p.id); modelsBox(); drawLog(); });
+      return h('.rowi', {}, h('div', {}, h('b', {}, p.name), h('small', {}, p.page ? h('a', { href: p.page, target: '_blank', rel: 'noopener' }, 'Где взять ключ') : p.id === 'ollama' ? 'Модели на своём компьютере, бесплатно' : 'Любой сервер с API в формате OpenAI'), input, key), h('button.btn', { onclick: save }, 'Сохранить'),
+        p.hasKey && !p.editable && h('button.btn', { onclick: guard(async () => { Object.assign(st, await rpc('provider.save', { id: p.id, key: '' })); modelsBox(); }) }, 'Убрать'));
+    }), h('.foot', {}, closeBtn(), h('button.btn.main', { onclick: () => modelBox() }, 'Выбрать модель')));
+}
+const lists = new Map();
+async function modelBox(pid) {
+  const ready = st.providers.filter((p) => p.ready);
+  pid ??= ready.find((p) => p.id === choice().provider)?.id || ready[0]?.id;
+  const pick = h('.pick'), find = h('input', { type: 'search', placeholder: 'Название модели', 'aria-label': 'Название модели' });
+  const show = () => {
+    const all = lists.get(pid) || [], q = find.value.toLowerCase(), c = choice();
+    const price = (x) => (x < 1 ? x.toFixed(2) : x.toFixed(x % 1 ? 2 : 0));
+    const hit = all.filter((m) => (m.name + m.id).toLowerCase().includes(q)).slice(0, 300);
+    pick.replaceChildren(...(hit.length ? hit.map((m) => h('button' + (m.id === c.model && pid === c.provider ? '.on' : ''), { onclick: guard(async () => { await setChoice({ provider: pid, model: m.id }); dlg.close(); drawLog(); }) }, h('span', {}, m.name), m.price && h('small', {}, `$${price(m.price.input)} вход, $${price(m.price.output)} выход`))) : [h('.empty', {}, 'Нет подходящих моделей')]));
+  };
+  find.oninput = show;
+  box(h('h2', {}, 'Модель'), h('p', {}, 'Список приходит от самого сервиса. Цена, если она известна, указана за миллион токенов.'), h('.seg', {}, ready.map((p) => h('button' + (p.id === pid ? '.on' : ''), { onclick: () => modelBox(p.id) }, p.name))), h('label', {}, find), pick,
+    h('.foot', {}, h('button.btn', { onclick: modelsBox }, 'Ключи и сервисы'), closeBtn()));
+  if (!lists.has(pid)) {
+    pick.replaceChildren(h('.empty', {}, 'Загружаю список…'));
+    try { lists.set(pid, await rpc('models.list', { provider: pid })); } catch (e) { return pick.replaceChildren(h('.empty', {}, e.message)); }
+  }
+  show();
+}
+function pluginsBox() {
+  const name = field('Название', { placeholder: 'files' }), cmd = field('Команда запуска', { placeholder: 'npx -y пакет аргумент' }), bad = h('.bad');
+  const save = async (p) => { bad.textContent = 'Запускаю…'; try { Object.assign(st, await rpc('plugin.save', p)); pluginsBox(); } catch (e) { bad.textContent = `Не получилось: ${e.message}`; } };
+  const split = (s) => (s.match(/"[^"]*"|'[^']*'|\S+/g) || []).map((x) => x.replace(/^(["'])(.*)\1$/, '$2'));
+  box(h('h2', {}, 'Плагины'), h('p', {}, 'Серверы MCP дают агенту новые инструменты. Плагин запускается как программа с вашими правами, ставьте только те, которым доверяете. Изменения действуют в новых сессиях.'),
+    st.plugins.map((p) => h('.rowi', {}, h('div', {}, h('b', {}, p.name), h('small', {}, [p.command, ...p.args].join(' '))), h('button.btn', { onclick: () => save({ ...p, enabled: !p.enabled }) }, p.enabled ? 'Выключить' : 'Включить'), h('button.btn', { onclick: guard(async () => { Object.assign(st, await rpc('plugin.delete', { id: p.id })); pluginsBox(); }) }, 'Удалить'))),
+    name.el, cmd.el, bad, h('.foot', {}, closeBtn(), h('button.btn.main', { onclick: () => { const [command, ...args] = split(cmd.input.value); save({ name: name.input.value, command, args }); } }, 'Добавить')));
+}
+const DAYS = [[1, 'пн'], [2, 'вт'], [3, 'ср'], [4, 'чт'], [5, 'пт'], [6, 'сб'], [0, 'вс']];
+function scheduleBox() {
+  const name = field('Название', { placeholder: 'Утренняя проверка' }), prompt = field('Задание', { tag: 'textarea', rows: 3 }), time = field('Время', { type: 'time', value: '09:00' }), mode = field('Права агента', { tag: 'select' }), bad = h('.bad');
+  mode.input.append(...MODES.map(([v, t]) => h('option', { value: v }, t))); mode.input.value = 'edits';
+  const days = DAYS.map(([d, t]) => h('label', {}, h('input', { type: 'checkbox', value: d, checked: d > 0 && d < 6 }), t));
+  const save = async (t) => { try { Object.assign(st, await rpc('task.save', t)); scheduleBox(); } catch (e) { bad.textContent = e.message; } };
+  const { provider, model, effort } = choice();
+  box(h('h2', {}, 'Расписание'), h('p', {}, 'Задания выполняются, пока Verf запущен. Действия, на которые нужны права, ждут вашего решения в сессии.'),
+    st.schedule.map((t) => h('.rowi', {}, h('div', {}, h('b', {}, t.name), h('small', {}, `${t.time}, ${DAYS.filter(([d]) => t.days.includes(d)).map((d) => d[1]).join(' ')}. ${where(t.workspace)}, ${t.model}`)), h('button.btn', { onclick: () => save({ ...t, enabled: !t.enabled }) }, t.enabled ? 'Выключить' : 'Включить'), h('button.btn', { onclick: guard(async () => { Object.assign(st, await rpc('task.delete', { id: t.id })); scheduleBox(); }) }, 'Удалить'))),
+    name.el, prompt.el, h('.two', {}, time.el, mode.el), h('.days', {}, days), h('p', {}, st.spec && model ? `Проект ${where(st.spec)}, модель ${model}` : 'Сначала откройте проект и выберите модель.'), bad,
+    h('.foot', {}, closeBtn(), h('button.btn.main', { onclick: () => save({ name: name.input.value, prompt: prompt.input.value, time: time.input.value, mode: mode.input.value, days: days.map((d) => d.querySelector('input')).filter((i) => i.checked).map((i) => Number(i.value)), workspace: st.spec, provider, model, effort, enabled: true }) }, 'Добавить')));
+}
+
+/* Запуск */
+for (const [id, ic, t, fn] of [['new', 'plus', 'Новая сессия', newSession], ['nav-schedule', 'clock', 'Расписание', scheduleBox], ['nav-plugins', 'plug', 'Плагины', pluginsBox], ['nav-models', 'key', 'Модели', modelsBox]]) { $(id).replaceChildren(...label(ic, t)); $(id).onclick = fn; }
+$('menu').innerHTML = icon('menu'); $('menu').onclick = (e) => { e.stopPropagation(); $('side').classList.toggle('on'); };
+document.querySelector('main').addEventListener('click', () => { $('side').className = ''; });
+$('mode').append(...MODES.map(([v, t]) => h('option', { value: v }, t))); $('effort').append(...EFFORT.map(([v, t]) => h('option', { value: v }, t)));
+$('mode').onchange = guard(async () => {
+  const mode = $('mode').value;
+  if (mode === 'auto' && !await confirmBox('Дать полный доступ?', 'Агент будет менять файлы и выполнять любые команды без вопросов. Включайте для проектов, которые не страшно потерять, или при наличии копии.', 'Дать доступ')) return drawBar();
+  await setChoice({ mode });
+});
+$('effort').onchange = guard(() => setChoice({ effort: $('effort').value }));
+$('project').onclick = () => projectBox(st.spec?.type); $('model').onclick = () => (st.providers.some((p) => p.ready && p.id !== 'ollama') ? modelBox() : modelsBox());
+$('composer').onsubmit = (e) => { e.preventDefault(); guard(submit)(); };
+$('input').oninput = grow;
+$('input').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!st.cur?.running) guard(submit)(); } };
+let findTimer;
+$('find').oninput = () => { clearTimeout(findTimer); findTimer = setTimeout(guard(async () => { const q = $('find').value.trim(); st.found = q ? new Set(await rpc('session.search', { q })) : null; drawSessions(); }), 200); };
+DOMPurify.addHook('afterSanitizeAttributes', (n) => { if (n.tagName === 'A') { n.target = '_blank'; n.rel = 'noopener noreferrer'; } });
+addEventListener('beforeunload', (e) => { if (file?.dirty) e.preventDefault(); });
+connect();

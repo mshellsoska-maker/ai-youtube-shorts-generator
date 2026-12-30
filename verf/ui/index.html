@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Verf</title>
+<link rel="icon" href="icon.svg"><link rel="stylesheet" href="main.css"><link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside id="side">
+  <div class="brand"><img src="icon.svg" alt="" width="30" height="30"><b>Verf</b></div>
+  <button id="new" class="new"></button>
+  <input id="find" type="search" placeholder="Найти сессию" aria-label="Найти сессию">
+  <nav id="sessions" aria-label="Сессии"></nav>
+  <nav class="tools"><button id="nav-schedule"></button><button id="nav-plugins"></button><button id="nav-models"></button></nav>
+</aside>
+<main>
+  <header><button id="menu" class="icon" aria-label="Список сессий"></button><h1 id="title"></h1><div id="tabs"></div></header>
+  <div id="work">
+    <section id="chat">
+      <div id="log"></div>
+      <form id="composer">
+        <textarea id="input" rows="1" placeholder="Опишите задачу" aria-label="Задача"></textarea>
+        <div class="row"><button type="button" id="project"></button><select id="mode" aria-label="Права агента"></select><span class="gap"></span><button type="button" id="model"></button><select id="effort" aria-label="Глубина размышлений"></select><button id="send" aria-label="Отправить"></button></div>
+      </form>
+      <div id="usage"></div>
+    </section>
+    <section id="panel" hidden>
+      <div id="p-files"><div id="tree"></div><div id="edit"><div id="filebar"></div><div id="code"></div></div></div>
+      <div id="p-term"></div>
+      <div id="p-diff"></div>
+    </section>
+  </div>
+</main>
+<dialog id="dlg"></dialog><div id="toast" role="status"></div>
+<script type="module" src="main.js"></script>
+</body>
+</html>
