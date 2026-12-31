@@ -1,0 +1,77 @@
+"""Prices, fees and signal search. Never touches Steam itself: Steam prices
+come from the public CSGO Trader price dump."""
+import re
+from dataclasses import dataclass
+
+import requests
+
+LIS_PRICES = "https://lis-skins.com/market_export_json/csgo.json"
+STEAM_PRICES = "https://prices.csgotrader.app/latest/steam.json"
+
+LIS_STEAM = "lis_steam"  # buy on LIS for cash, sell on Steam for wallet funds
+STEAM_LIS = "steam_lis"  # buy on Steam with wallet funds, sell on LIS for cash
+
+# Seller asks on these are often fantasy numbers nobody pays.
+ILLIQUID = re.compile(r"Graffiti|Charm|Sticker|Souvenir|Patch|Music Kit")
+
+
+@dataclass(frozen=True)
+class Signal:
+    route: str
+    name: str
+    buy: float
+    sell_net: float
+    count: int
+
+    @property
+    def profit(self):
+        return self.sell_net - self.buy
+
+    @property
+    def roi(self):
+        return self.profit / self.buy
+
+
+def steam_net(price):
+    """What the seller receives when the buyer pays `price`.
+
+    Steam adds 5% + 10% on top of the seller's amount, each at least 1 cent.
+    """
+    buyer = round(price * 100)
+    net = int(buyer / 1.15) + 2
+    while net > 0 and net + max(1, net * 5 // 100) + max(1, net * 10 // 100) > buyer:
+        net -= 1
+    return max(net, 0) / 100
+
+
+def find_signals(lis, steam, cfg):
+    result = []
+    for item in lis:
+        name, price, count = item["name"], item.get("price"), item.get("count") or 0
+        history = steam.get(name) or {}
+        prices = [history.get(k) for k in ("last_24h", "last_7d", "last_30d")]
+        if not price or not all(prices) or ILLIQUID.search(name):
+            continue
+        if not cfg.min_price <= price <= cfg.max_price or count < cfg.min_count:
+            continue
+        low, high = min(prices), max(prices)
+        if high / low > cfg.max_volatility:
+            continue
+        # Conservative on both sides: sell at the low, buy at the high.
+        for sig in (
+            Signal(LIS_STEAM, name, price, steam_net(low), count),
+            Signal(STEAM_LIS, name, high, round(price * (1 - cfg.lis_sell_fee), 2), count),
+        ):
+            # A huge spread is nearly always bad data, not a gift.
+            if cfg.min_roi <= sig.roi <= cfg.max_roi:
+                result.append(sig)
+    return sorted(result, key=lambda s: s.roi, reverse=True)
+
+
+def scan(cfg):
+    def load(url):
+        response = requests.get(url, timeout=60)
+        response.raise_for_status()
+        return response.json()
+
+    return find_signals(load(LIS_PRICES), load(STEAM_PRICES), cfg)

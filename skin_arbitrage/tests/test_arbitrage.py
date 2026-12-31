@@ -1,0 +1,114 @@
+import unittest
+
+from skin_arbitrage.bot import Bot, Config
+from skin_arbitrage.journal import Journal
+from skin_arbitrage.lis import LisError, LisUnknown
+from skin_arbitrage.market import LIS_STEAM, STEAM_LIS, Signal, find_signals, steam_net
+
+
+class FakeLis:
+    def __init__(self, price=10, error=None):
+        self.price, self.error, self.bought, self.info = price, error, [], None
+
+    def cheapest(self, name):
+        return {"id": 7, "name": name, "price": self.price}
+
+    def buy(self, *args):
+        self.bought.append(args)
+        if self.error:
+            raise self.error
+
+    def purchase(self, custom_id):
+        return self.info
+
+
+class TestBot(Bot):
+    __test__ = False
+
+    def tg(self, method, **params):
+        self.calls = getattr(self, "calls", []) + [(method, params)]
+
+
+def make(lis, **cfg):
+    bot = TestBot(Config(**cfg), Journal(":memory:"), lis, "t", 1)
+    bot.journal.add_signal(Signal(LIS_STEAM, "AK", 10, 12, 50))
+    return bot
+
+
+def steam(price):
+    return dict.fromkeys(("last_24h", "last_7d", "last_30d"), price)
+
+
+class MarketTest(unittest.TestCase):
+    def test_steam_fee(self):
+        self.assertEqual(steam_net(1.15), 1.00)
+        self.assertEqual(steam_net(115), 100)
+        self.assertEqual(steam_net(0.03), 0.01)
+        self.assertEqual(steam_net(0.02), 0)
+
+    def test_both_routes(self):
+        lis = [{"name": n, "price": 10, "count": 50} for n in ("A", "B", "C", "Sticker | D")]
+        prices = {"A": steam(13.8), "B": steam(8), "C": steam(10), "Sticker | D": steam(13.8)}
+        found = {(s.route, s.name): s for s in find_signals(lis, prices, Config())}
+        self.assertEqual(set(found), {(LIS_STEAM, "A"), (STEAM_LIS, "B")})
+        self.assertAlmostEqual(found[LIS_STEAM, "A"].profit, 2)
+        self.assertAlmostEqual(found[STEAM_LIS, "B"].profit, 1)
+
+    def test_volatile_price_skipped(self):
+        prices = {"A": {**steam(13.8), "last_30d": 20}}
+        self.assertEqual(find_signals([{"name": "A", "price": 10, "count": 50}], prices, Config()), [])
+
+
+class BuyTest(unittest.TestCase):
+    def test_dry_run_by_default(self):
+        bot = make(FakeLis())
+        self.assertIn("ТЕСТ", bot.buy(1))
+        self.assertEqual(bot.lis.bought, [])
+
+    def test_double_tap_buys_once(self):
+        bot = make(FakeLis(), live_buy=True)
+        bot.buy(1), bot.buy(1)
+        self.assertEqual(bot.lis.bought, [(7, 10, "arb-1")])
+
+    def test_unknown_result_is_not_retried_and_counts_to_limit(self):
+        bot = make(FakeLis(error=LisUnknown("Timeout")), live_buy=True)
+        bot.buy(1), bot.buy(1)
+        self.assertEqual(len(bot.lis.bought), 1)
+        self.assertEqual(bot.journal.spent_today(), 10)
+        bot.lis.info = {"skins": [{"status": "wait_accept", "return_reason": None}]}
+        bot.deals()
+        self.assertEqual(bot.journal.active()[0]["status"], "open")
+
+    def test_rejected_frees_limit(self):
+        bot = make(FakeLis(error=LisError("no")), live_buy=True)
+        bot.buy(1)
+        self.assertEqual(bot.journal.spent_today(), 0)
+
+    def test_limits(self):
+        self.assertIn("уже нет", make(FakeLis(price=10.01), live_buy=True).buy(1))
+        bot = make(FakeLis(), live_buy=True, daily_limit=9)
+        self.assertIn("лимит", bot.buy(1))
+        self.assertEqual(bot.lis.bought, [])
+
+
+class ChatTest(unittest.TestCase):
+    def test_journal_and_stats(self):
+        bot = make(None)
+        bot.command("/add steam_lis 10 AK-47 | Redline (Field-Tested)")
+        self.assertIn("+2.50 (+25.0%)", bot.command("/sold 1 12.5"))
+        self.assertIn("Нет такой", bot.command("/sold 1 12.5"))
+        self.assertIn("+2.50", bot.command("/stats"))
+        for bad in ("/add x 1 y", "/sold", "/add steam_lis nan y"):
+            self.assertIn("Не понял", bot.command(bad))
+
+    def test_strangers_ignored(self):
+        bot = make(None)
+        bot.handle({"message": {"chat": {"id": 2}, "from": {"id": 2}, "text": "/stats"}})
+        bot.handle({"message": {"chat": {"id": 1}, "from": {"id": 2}, "text": "/stats"}})
+        self.assertFalse(hasattr(bot, "calls"))
+        bot.handle({"message": {"chat": {"id": 1}, "from": {"id": 1}, "text": "/stats"}})
+        self.assertEqual(bot.calls[0][0], "sendMessage")
+
+
+if __name__ == "__main__":
+    unittest.main()
