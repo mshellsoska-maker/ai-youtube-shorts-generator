@@ -12,7 +12,7 @@ process.env.VERF_HOME = path.join(tmp, 'home'); process.env.VERF_TELEGRAM_PACE =
 let tg, m, srv, ws, n = 0, text, events = []; const wait = new Map();
 const call = (method, params) => new Promise((ok, no) => { const id = ++n; wait.set(id, { ok, no }); ws.send(JSON.stringify({ id, method, params })); });
 const until = async (fn, what) => { for (let i = 0; i < 1200; i++) { const r = await fn(); if (r) return r; await new Promise((s) => setTimeout(s, 10)); } throw new Error(`Не дождались: ${what}\n${tg.bad.join('\n')}\n${[...tg.chat.values()].slice(-4).map((x) => x.rich_message?.html || x.text).join('\n---\n')}`); };
-const seen = (re) => until(() => tg.find(re), re);
+const seen = (re) => until(() => tg.find(re), re), seenBy = (who, re) => until(() => who.find(re), re); let masha;
 const config = () => JSON.parse(fs.readFileSync(path.join(process.env.VERF_HOME, 'config.json'), 'utf8'));
 const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 
@@ -21,7 +21,7 @@ before(async () => {
   fs.writeFileSync(path.join(root, 'src/price.js'), 'export const price = 1;\n');
   const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: root });
   git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-qm', 'x');
-  tg = await mockTelegram(KEY); process.env.VERF_TELEGRAM_URL = tg.url;
+  tg = await mockTelegram(KEY); masha = tg.as({ id: 888, first_name: 'Мария', username: 'masha' }); process.env.VERF_TELEGRAM_URL = tg.url;
   m = await mockModels([]);
   srv = await (await import('../server/index.js')).startServer({ port: 0 });
   text = await import('../bot/text.js');
@@ -142,6 +142,72 @@ test('сессии: список, продолжение, работа за ко
   m.turns.push({ text: 'Продолжаю старую.' }); tg.text('А теперь?'); await seen(/Продолжаю старую/);
   tg.text('/sessions'); await until(() => /<h3>Сессии/.test(tg.last()[1].rich_message?.html), 'список'); tg.press(/^Исправь цену/); await until(() => /<h3>Исправь цену/.test(tg.last()[1].rich_message?.html), 'сессия'); tg.press(/^Удалить$/); await seen(/Удалить «Исправь цену»/);
   const was = (await call('state')).sessions.length; tg.press(/^Удалить$/); await until(async () => (await call('state')).sessions.length === was - 1, 'удаление'); assert.deepEqual(tg.bad, []);
+});
+
+test('гость: приглашение, свои проекты, решения принимает владелец', async () => {
+  const other = path.join(tmp, 'secret'); fs.mkdirSync(other); fs.writeFileSync(path.join(other, 'key.txt'), 'секрет');
+  await call('project.open', { spec: { type: 'local', path: other } }); const atlas = { type: 'local', path: root };
+  await assert.rejects(call('admin.invite', { projects: [] }), /хотя бы один/); await assert.rejects(call('admin.invite', { projects: [{ type: 'local', path: '/etc' }] }), /хотя бы один/);
+  await assert.rejects(call('admin.invite', { projects: [atlas], mode: 'auto' }), /Полный доступ/); await assert.rejects(call('admin.invite', { projects: [atlas], limit: -1 }), /больше нуля/);
+  const inv = await call('admin.invite', { projects: [atlas], limit: 1 }); assert.match(inv.link, /start=[\w-]{24}$/); assert.equal(inv.code, undefined);
+  const start = `/start ${inv.link.split('=')[1]}`;
+  masha.text('Привет'); masha.text(`${start.slice(0, -1)}!`); await new Promise((r) => setTimeout(r, 150)); assert.equal(masha.all().length, 0, 'до приглашения бот молчит');
+  masha.text(start); await seenBy(masha, /у владельца бота[\s\S]*atlas/); await seen(/<b>Мария<\/b> теперь пользуется ботом/);
+  const thief = tg.as({ id: 666, first_name: 'Чужой' }); thief.text(start); await new Promise((r) => setTimeout(r, 150)); assert.equal(thief.all().length, 0, 'ссылка одноразовая');
+  await until(() => tg.log.find(([k, p]) => k === 'setMyCommands' && p.scope.chat_id === 888), 'команды гостя'); assert.ok(!JSON.stringify(tg.log.findLast(([k, p]) => k === 'setMyCommands' && p.scope.chat_id === 888)).includes('admin'));
+
+  // Гость видит только свой проект и свои сессии.
+  masha.text('/admin'); await seenBy(masha, /Такой команды нет/); masha.text('/sessions'); await seenBy(masha, /Сессий пока нет/); masha.text('/settings'); await seenBy(masha, /Сегодня[\s\S]*\$0 из \$1\.00/);
+  masha.text('/project'); await seenBy(masha, /<h3>Проекты/); assert.deepEqual(masha.find(/<h3>Проекты/)[1].reply_markup.inline_keyboard.flat().map((b) => b.text), ['atlas ✓']);
+
+  // Команду гостя разрешает владелец, у самого гостя кнопок нет.
+  m.turns.push({ calls: [['run_command', { command: 'echo гость > guest.txt' }]] }, { text: 'Сделано для Марии.' });
+  const own = tg.as(tg.user); masha.text('Создай файл'); const [, req] = await seenBy(masha, /Жду решения владельца/); assert.equal(req.reply_markup, undefined);
+  const [, ask] = await seenBy(own, /<b>Мария<\/b> просит разрешения[\s\S]*guest\.txt/); assert.deepEqual(ask.reply_markup.inline_keyboard[0].map((b) => b.text), ['Отклонить', 'Разрешить']);
+  masha.text('Скорее'); await seenBy(masha, /Владелец ещё не ответил/); assert.ok(!fs.existsSync(path.join(root, 'guest.txt')));
+  m.turns.push({ text: 'Уже готово.' }); own.press(/^Разрешить$/); await seenBy(masha, /Сделано для Марии/); await seenBy(masha, /Уже готово/); assert.equal(read('guest.txt'), 'гость\n');
+  await seenBy(own, /просит разрешения[\s\S]*✓ Выполнено/); assert.ok(!own.find(/Сделано для Марии/), 'переписка гостя владельцу не приходит');
+  const s = (await call('state')).sessions[0]; assert.equal(s.by, 'Мария');
+
+  // Даже если владелец дал сессии полный доступ, следующая задача гостя идёт с его правами.
+  await call('session.update', { id: s.id, mode: 'auto' }); m.turns.push({ calls: [['run_command', { command: 'touch нельзя' }]] }, { text: 'Понятно.' });
+  masha.text('А теперь?'); await seenBy(own, /touch нельзя/); own.press(/^Отклонить$/); await seenBy(masha, /Понятно/); assert.ok(!fs.existsSync(path.join(root, 'нельзя')));
+
+  // Правки без вопросов не распространяются на папку .git: её содержимое git запускает сам.
+  await call('admin.update', { id: 888, mode: 'edits' }); m.turns.push({ calls: [['write_file', { path: 'g.txt', content: 'g' }], ['write_file', { path: 'x/../.GIT/config', content: 'x' }]] }, { text: 'Конфиг не тронут.' });
+  masha.text('Поправь'); await seenBy(own, /Новый текст файла[\s\S]*GIT/); assert.equal(read('g.txt'), 'g'); own.press(/^Отклонить$/); await seenBy(masha, /Конфиг не тронут/);
+  assert.deepEqual(tg.bad, []);
+});
+
+test('гостю недоступны чужие вызовы, проекты и сессии', async () => {
+  const { createAdmin } = await import('../bot/admin.js'), store = await import('../server/store.js');
+  const guest = createAdmin({ tg: () => store.config.telegram, save() {}, sessions: store.sessions, stats: store.stats, dayKey: store.dayKey, rpc: (k, p) => call(k, p), stop() {}, last: () => store.config.last, recent: () => store.config.recent }).guestRpc(888);
+  for (const k of ['chat.answer', 'session.update', 'session.delete', 'session.search', 'browse', 'fs.read', 'fs.write', 'fs.list', 'provider.save', 'choice.save', 'plugin.save', 'task.save', 'telegram.off', 'admin.get', 'admin.update', 'term.open', 'constructor']) await assert.rejects(guest(k, {}), /только владелец/, k);
+  const st = await guest('state'); assert.deepEqual(st.recent.map((r) => r.path), [root]); assert.ok(st.sessions.length > 0); assert.ok(!/hasKey|"url"|plugins|schedule|telegram/.test(JSON.stringify(st)));
+  const alien = (await call('state')).sessions.find((s) => !s.by); for (const k of ['session.get', 'chat.send', 'chat.stop']) await assert.rejects(guest(k, { id: alien.id, text: 'x' }), /не найдена/, k);
+  for (const k of ['git', 'project.open']) await assert.rejects(guest(k, { spec: { type: 'local', path: path.join(tmp, 'secret') } }), /не открыт/, k);
+  await assert.rejects(guest('session.create', { workspace: { type: 'local', path: '/etc' } }), /не открыт/);
+});
+
+test('админ-панель: расходы, лимит, пауза и закрытие доступа', async () => {
+  let a = await call('admin.get'), p = a.people[0]; assert.equal(a.people.length, 1); assert.deepEqual([p.name, p.limit, p.mode], ['Мария', 1, 'edits']); assert.equal(a.days.length, 30);
+  assert.ok(p.today.cost > 0.004 && p.today.tasks === 4, JSON.stringify(p.today)); assert.ok(Math.abs(a.days.at(-1).cost - p.today.cost - a.me.today.cost) < 1e-9, 'сумма сходится'); assert.ok(!JSON.stringify(a).includes('"code"'));
+  assert.ok(!JSON.stringify(await call('state')).includes(KEY));
+
+  // Лимит останавливает работу посреди задачи и не даёт начать новую.
+  await call('admin.update', { id: 888, limit: p.today.cost + 0.0005 }); m.turns.push({ calls: [['read_file', { path: 'src/price.js' }]] }, { text: 'Этого быть не должно.' });
+  masha.text('Долгая задача'); await seenBy(masha, /Дневной лимит [\s\S]*исчерпан/); await seen(/У <b>Мария<\/b> закончился/); await new Promise((r) => setTimeout(r, 200)); assert.ok(!masha.find(/не должно/)); assert.equal(m.turns.length, 1); m.turns.length = 0;
+  const seenCalls = m.seen.length; masha.text('Ещё'); await until(() => masha.all().filter((x) => /лимит [^<]*исчерпан/i.test(x.rich_message?.html)).length > 1, 'отказ по лимиту'); assert.equal(m.seen.length, seenCalls);
+
+  // То же самое из чата владельца.
+  tg.text('/admin'); await seen(/<h3>Админ-панель/); tg.press(/^Мария/); await seen(/<h3>Мария/); tg.press(/^Лимит$/); await seen(/Дневной лимит, Мария/); tg.press(/^\$5\.00$/); await until(async () => (await call('admin.get')).people[0].limit === 5, 'лимит');
+  await until(() => /<h3>Мария/.test(tg.last()[1].rich_message?.html) || tg.find(/<h3>Мария[\s\S]*\$5\.00 в день/), 'карточка'); await call('admin.pause', { on: true }); masha.text('Ну?'); await seenBy(masha, /на паузу/); await call('admin.pause', { on: false });
+  tg.press(/^Закрыть доступ$/); await until(async () => (await call('admin.get')).people[0].blocked, 'закрыт'); const n = masha.all().length; masha.text('Эй'); await new Promise((r) => setTimeout(r, 150)); assert.equal(masha.all().length, n);
+  const again = await call('admin.invite', { projects: [{ type: 'local', path: root }] }); masha.text(`/start ${again.link.split('=')[1]}`); await new Promise((r) => setTimeout(r, 150)); assert.equal(masha.all().length, n, 'новая ссылка закрытый доступ не открывает');
+  a = await call('admin.uninvite', { id: again.id }); assert.equal(a.invites.length, 0);
+  a = await call('admin.remove', { id: 888 }); assert.equal(a.people.length, 0); assert.equal((await call('state')).sessions.find((s) => s.by)?.by, 'Бывший гость');
+  tg.text('/admin'); await until(() => /Пригласите человека/.test(tg.last()[1].rich_message?.html), 'пустая панель'); tg.press(/^Пригласить$/); await seen(/К какому проекту/); tg.press(/^atlas$/); await seen(/Перешлите эту ссылку[\s\S]*t\.me\/verf_test_bot/);
+  assert.deepEqual(tg.bad, []);
 });
 
 test('после отключения бот молчит, а ключ и владелец стёрты', async () => {

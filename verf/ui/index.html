@@ -11,10 +11,10 @@
   <button id="new" class="new"></button>
   <label class="find" style="margin:0"><span id="find-i" style="display:flex"></span><input id="find" type="search" placeholder="Поиск" aria-label="Поиск по сессиям"></label>
   <nav id="sessions" aria-label="Сессии"></nav>
-  <nav class="tools"><button id="nav-telegram"></button><button id="nav-schedule"></button><button id="nav-plugins"></button><button id="nav-models"></button></nav>
+  <nav class="tools"><button id="nav-admin"></button><button id="nav-telegram"></button><button id="nav-schedule"></button><button id="nav-plugins"></button><button id="nav-models"></button></nav>
 </aside>
 <main>
-  <header><button id="menu" class="icon" aria-label="Список сессий"></button><div id="head"><h1 id="title"></h1><button id="sub"></button></div><div id="tabs"></div><button id="new2" class="icon" aria-label="Новая сессия"></button></header>
+  <header><button id="menu" class="icon" aria-label="Список сессий"></button><div id="head"><h1 id="title"></h1><button id="sub"></button></div><div id="tabs"></div><button id="new2" class="icon" aria-label="Новая сессия"></button><button id="shut" class="icon" aria-label="Закрыть панель" title="Закрыть панель"></button></header>
   <div id="work">
     <section id="chat">
       <div id="log"></div>
@@ -32,6 +32,7 @@
       <div id="p-diff"></div>
     </section>
   </div>
+  <section id="admin" aria-label="Админ-панель" hidden></section>
 </main>
 <dialog id="dlg"></dialog><div id="toast" role="status"></div>
 <script type="module" src="main.js"></script>

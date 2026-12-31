@@ -1,16 +1,17 @@
 // Бот Verf: ещё одно лицо того же агента. Говорит с сервером теми же вызовами, что и окно программы,
 // а с Telegram через api(метод, поля). Ничего не знает о сети и диске, поэтому работает и в демо в браузере.
-import { MODES, EFFORT, IDEAS, base, modelName, where, some, sizeOf } from '../server/shared.js';
+import { MODES, EFFORT, IDEAS, modelName, where, some, sizeOf, money, spent } from '../server/shared.js';
 import { esc, markdown, details, steps, step, card, changes, plain, chunks, LIMIT } from './text.js';
 
-export const COMMANDS = [['new', 'Новая сессия'], ['sessions', 'Прошлые сессии'], ['changes', 'Что изменилось в проекте'], ['settings', 'Проект, модель и права'], ['stop', 'Остановить агента']];
+export const COMMANDS = [['new', 'Новая сессия'], ['sessions', 'Прошлые сессии'], ['changes', 'Что изменилось в проекте'], ['settings', 'Проект, модель и права'], ['admin', 'Люди, лимиты и расходы'], ['stop', 'Остановить агента']];
+export const GUEST_COMMANDS = [['new', 'Новая сессия'], ['sessions', 'Прошлые сессии'], ['changes', 'Что изменилось в проекте'], ['settings', 'Проект и лимит'], ['stop', 'Остановить агента']];
 const PAGE = 8, OLD = 600; // сообщения старше десяти минут сами не выполняются
 const EDITS = new Set(['edit_file', 'write_file']);
 const nameOf = (list, v) => list.find((x) => x[0] === (v || list[0][0]))?.[1];
 const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s).toWellFormed();
 
-// memory: { session, spec }, save() сохраняет её между запусками.
-export function createBot({ api, rpc, chat, memory = {}, save = () => {}, log = () => {}, pace = 1000 }) {
+// memory: { session, spec }, save() сохраняет её между запусками. guest: собеседник не владелец, решения за него принимает владелец.
+export function createBot({ api, rpc, chat, memory = {}, save = () => {}, log = () => {}, pace = 1000, guest = false }) {
   /* Отправка. Сообщения уходят строго по очереди, поэтому порядок в чате всегда верный. */
   let tail = Promise.resolve(), waiting = 0;
   const out = (method, params) => {
@@ -44,7 +45,7 @@ export function createBot({ api, rpc, chat, memory = {}, save = () => {}, log = 
 
   /* Выбор проекта, модели и прав */
   let choice = null, held = null, expect = null; // held: задача, которая ждёт выбора; expect: чего ждём следующим сообщением
-  const state = async () => { const s = await rpc('state'); choice ??= { mode: 'ask', effort: '', ...s.last }; memory.spec ??= s.recent[0] || null; if (memory.session && !s.sessions.some((x) => x.id === memory.session)) memory.session = null; return s; };
+  const state = async () => { const s = await rpc('state'); if (guest) { choice = null; if (!s.recent.some((r) => JSON.stringify(r) === JSON.stringify(memory.spec))) memory.spec = null; } choice ??= { mode: 'ask', effort: '', ...s.last }; memory.spec ??= s.recent[0] || null; if (memory.session && !s.sessions.some((x) => x.id === memory.session)) memory.session = null; return s; };
   const current = async () => { await state(); return memory.session ? rpc('session.get', { id: memory.session }) : null; };
   async function choose(p) {
     Object.assign(choice, p);
@@ -59,8 +60,13 @@ export function createBot({ api, rpc, chat, memory = {}, save = () => {}, log = 
     return pages > 1 ? [[page > 0 && go(page - 1, '‹ Назад'), page < pages - 1 && go(page + 1, `Дальше ›`)].filter(Boolean)] : [];
   };
 
+  const row = (n, v) => `<tr><td>${n}</td><td align="right"><b>${esc(v)}</b></td></tr>`;
   async function settings(at) {
-    const s = await current(), c = s || choice, row = (n, v) => `<tr><td>${n}</td><td align="right"><b>${esc(v)}</b></td></tr>`;
+    if (guest) {
+      const { guest: g, last, recent } = await state();
+      return say(`<h3>Параметры</h3><table>${row('Проект', memory.spec ? where(memory.spec) : 'не выбран')}${row('Сегодня', spent(g.today) + (g.limit === null ? '' : ` из ${money(g.limit)}`))}</table><p>${last.mode === 'edits' ? 'Правки агент вносит сразу, а команды сначала одобряет владелец.' : 'Каждую правку и команду сначала одобряет владелец.'}</p>`, recent.length > 1 ? [[button('Сменить проект', projects)]] : [], { at });
+    }
+    const s = await current(), c = s || choice;
     await say(`<h3>Параметры</h3><table>${row('Проект', memory.spec ? where(s?.workspace || memory.spec) : 'не выбран')}${row('Модель', c.model ? modelName(c.model) : 'не выбрана')}${row('Права', nameOf(MODES, c.mode))}${row('Глубина', nameOf(EFFORT, c.effort))}</table>`,
       [[button('Проект', projects), button('Модель', models)], [button('Права', modes), button('Глубина', depth)]], { at });
   }
@@ -80,6 +86,7 @@ export function createBot({ api, rpc, chat, memory = {}, save = () => {}, log = 
     await say('<h3>Глубина размышлений</h3><p>Чем глубже, тем лучше ответы на сложные задачи, но дольше и дороже.</p>', [b.slice(0, 2), b.slice(2, 4), b.slice(4), back(at)], { at });
   }
   async function models(at) {
+    if (guest) { held = null; return note('Владелец ещё не подключил модель. Напишите ему, а потом повторите задачу.'); }
     const s = await state(), c = (await current()) || choice;
     // Ollama ключа не требует и поэтому всегда числится готовой: показываем её, только если она запущена.
     const alive = s.providers.some((p) => p.id === 'ollama' && p.ready) && await rpc('models.list', { provider: 'ollama' }).then((l) => l.length > 0, () => false);
@@ -98,13 +105,13 @@ export function createBot({ api, rpc, chat, memory = {}, save = () => {}, log = 
   }
   async function open(spec, at) {
     const r = await rpc('project.open', { spec }); memory.spec = r.spec; memory.session = null; save();
-    await say(`<h3>${esc(where(r.spec))}</h3><p><code>${esc(r.spec.path)}</code></p><p>Проект открыт. ${held ? 'Берусь за задачу.' : 'Опишите, что сделать.'}</p>`, [], { at });
+    await say(`<h3>${esc(where(r.spec))}</h3>${guest ? '' : `<p><code>${esc(r.spec.path)}</code></p>`}<p>Проект открыт. ${held ? 'Берусь за задачу.' : 'Опишите, что сделать.'}</p>`, [], { at });
     await resume();
   }
   async function projects(at) {
     const s = await state(), same = (r) => JSON.stringify(r) === JSON.stringify(memory.spec);
     await say(`<h3>Проекты</h3><p>${s.recent.length ? 'Для другого проекта начнётся новая сессия.' : 'Выберите папку на компьютере, где запущен Verf.'}</p>`,
-      [...s.recent.slice(0, PAGE).map((r) => [button(where(r) + (same(r) ? ' ✓' : ''), (m) => open(r, m), same(r) ? 'primary' : undefined)]), [button('Другая папка', (m) => folder(m))], ...(at ? [back(at)] : [])], { at });
+      [...s.recent.slice(0, PAGE).map((r) => [button(where(r) + (same(r) ? ' ✓' : ''), (m) => open(r, m), same(r) ? 'primary' : undefined)]), ...(guest ? [] : [[button('Другая папка', (m) => folder(m))]]), ...(at ? [back(at)] : [])], { at });
   }
   async function folder(at, path, page = 0) {
     const r = await rpc('browse', { spec: { type: 'local', path } }), sep = r.path.includes('\\') ? '\\' : '/', to = (d) => r.path.replace(/[\\/]$/, '') + sep + d;
@@ -118,13 +125,13 @@ export function createBot({ api, rpc, chat, memory = {}, save = () => {}, log = 
   async function list(at, page = 0) {
     const s = await state();
     if (!s.sessions.length) return note('Сессий пока нет. Опишите первую задачу.');
-    const mark = (x) => (x.waiting ? 'Ждёт вас: ' : x.running ? 'Работает: ' : '');
+    const mark = (x) => (x.waiting ? (guest ? 'Ждёт владельца: ' : 'Ждёт вас: ') : x.running ? 'Работает: ' : '') + (x.by ? `${cut(x.by, 14)}: ` : '');
     await say(`<h3>Сессии</h3><p>${some(s.sessions.length, 'сессия', 'сессии', 'сессий')}. Нажмите, чтобы продолжить.</p>`, [...s.sessions.slice(page * PAGE, (page + 1) * PAGE).map((x) => [button(mark(x) + x.title + (x.id === memory.session ? ' ✓' : ''), (m) => enter(x.id, m), x.waiting ? 'primary' : undefined)]), ...pager(s.sessions, page, at, list)], { at });
   }
   async function enter(id, at) {
     const s = await rpc('session.get', { id }); memory.session = id; memory.spec = s.workspace; save();
     const last = s.log.findLast((i) => i.kind === 'text' && i.text), ask = s.log.find((i) => i.status === 'ask'), body = last ? markdown(cut(last.text, 3000))[0] : '';
-    await say(`<h3>${esc(s.title)}</h3><p>${esc(where(s.workspace))}, ${ago(s.updated)}</p>${body ? `<hr/>${body}` : ''}`, [[button('Изменения', () => diff()), button('Удалить', (m) => remove(s, m))]], { at });
+    await say(`<h3>${esc(s.title)}</h3><p>${esc(where(s.workspace))}, ${ago(s.updated)}</p>${body ? `<hr/>${body}` : ''}`, [[button('Изменения', () => diff()), ...(guest ? [] : [button('Удалить', (m) => remove(s, m))])]], { at });
     if (ask) { const r = live(s), old = r.tools.find((i) => i.id === ask.id); if (!old) r.tools.push(ask); await approve(r, old || ask); }
     else if (s.running) draw(live(s));
   }
@@ -180,11 +187,23 @@ export function createBot({ api, rpc, chat, memory = {}, save = () => {}, log = 
     const own = { item: i, head: '', at: null }; r.cards.set(i.id, own);
     const text = story(r), parts = text ? markdown(text) : [], c = card(i), intro = parts.length && parts.at(-1).length + c.html.length < LIMIT ? parts.pop() : '';
     for (const p of parts) await say(p);
+    own.head = label(r) + intro;
+    if (guest) { const m = await say(`${own.head}${c.html}<p><i>Жду решения владельца, он уже получил запрос.</i></p>`); own.at = m?.message_id; if (own.item.status !== 'ask') settle(own); return; }
     if (c.full) await out('sendDocument', { document: { file: c.full.name, text: c.full.text } });
     const reply = (ok, more) => async () => { if (more) await rpc('session.update', { id: r.id, ...more }); await rpc('chat.answer', { call: i.id, ok }); };
-    own.head = label(r) + intro;
     const s = EDITS.has(i.name) ? await rpc('session.get', { id: r.id }).catch(() => null) : null;
     const m = await say(own.head + c.html, [[button('Отклонить', reply(false)), button('Разрешить', reply(true), 'primary')], ...(s?.mode === 'ask' ? [[button('Разрешать все правки в сессии', reply(true, { mode: 'edits' }))]] : [])]);
+    own.at = m?.message_id; if (own.item.status !== 'ask') settle(own);
+  }
+  // Гость ждёт разрешения. Владелец видит только сам запрос, а не всю чужую переписку.
+  const asks = new Map();
+  async function petition(e) {
+    const own = { item: { status: 'ask' }, head: '', at: null }; asks.set(e.id, own); if (asks.size > 200) asks.delete(asks.keys().next().value);
+    const s = await rpc('session.get', { id: e.session }), i = s.log.find((x) => x.id === e.id); if (!i) return;
+    own.item = own.item.status === 'ask' ? i : { ...i, ...own.item }; own.head = `<p><b>${esc(e.by)}</b> просит разрешения. Проект: ${esc(where(s.workspace))}</p>`;
+    const c = card(own.item), reply = (ok) => () => rpc('chat.answer', { call: e.id, ok });
+    if (c.full) await out('sendDocument', { document: { file: c.full.name, text: c.full.text } });
+    const m = await say(own.head + c.html, [[button('Отклонить', reply(false)), button('Разрешить', reply(true), 'primary')], [button('Открыть переписку', () => enter(s.id))]]);
     own.at = m?.message_id; if (own.item.status !== 'ask') settle(own);
   }
   // Решение принято здесь или на компьютере: кнопки исчезают, в карточке появляется итог.
@@ -212,6 +231,8 @@ export function createBot({ api, rpc, chat, memory = {}, save = () => {}, log = 
   function onEvent(e) {
     if (!e.session) return;
     let r = runs.get(e.session);
+    if (e.type === 'patch' && asks.has(e.id)) { const own = asks.get(e.id); Object.assign(own.item, e.fields); settle(own); }
+    else if (e.type === 'patch' && e.by && !r && e.fields.status === 'ask') return void petition(e).catch((err) => log(err.message));
     if (e.type === 'state' && e.running && !r) {
       if (e.session === memory.session || mine.has(e.session) || e.scheduled) { r = live({ id: e.session, title: e.title }); draw(r); }
       return;
@@ -236,6 +257,32 @@ export function createBot({ api, rpc, chat, memory = {}, save = () => {}, log = 
     draw(r);
   }
 
+  /* Админ-панель: то же, что в окне программы, но короче. Гостю эти вызовы закрыты на сервере. */
+  const LIMITS = [0.5, 1, 3, 5, 10, null], perDay = (l) => (l === null ? 'Без лимита' : `${money(l)} в день`);
+  async function admin(at, page = 0) {
+    const a = await rpc('admin.get'), day = a.days.at(-1), month = { cost: a.days.reduce((n, d) => n + d.cost, 0), rough: a.days.some((d) => d.rough) };
+    await say(`<h3>Админ-панель</h3><table>${row('Сегодня', spent(day))}${row('За 30 дней', spent(month))}${row('Задач сегодня', String(day.tasks))}${row('Людей', String(a.people.length))}</table>${month.rough ? '<p>Знак ≈ значит, что сервис не сообщает цену модели и расход посчитан примерно.</p>' : ''}${a.paused ? '<p><b>Доступ гостей на паузе.</b></p>' : a.people.length ? '' : '<p>Пригласите человека, и он сможет ставить задачи в ваших проектах. Разрешения всё равно даёте вы.</p>'}`,
+      [...a.people.slice(page * PAGE, (page + 1) * PAGE).map((p) => [button(`${cut(p.name, 24)}  ${p.blocked ? 'доступ закрыт' : spent(p.today) + (p.limit === null ? '' : ` из ${money(p.limit)}`)}`, (m) => person(p.id, m))]), ...pager(a.people, page, at, admin),
+        [button('Пригласить', (m) => invite(m), 'primary'), ...(a.people.length ? [button(a.paused ? 'Снять паузу' : 'Пауза для гостей', async (m) => { await rpc('admin.pause', { on: !a.paused }); await admin(m); })] : [])]], { at });
+  }
+  const toAdmin = () => [button('‹ К панели', (m) => admin(m))];
+  async function person(id, at) {
+    const p = (await rpc('admin.get')).people.find((x) => x.id === id); if (!p) return admin(at);
+    const set = (f) => async (m) => { await rpc('admin.update', { id, ...f }); await person(id, m); };
+    await say(`<h3>${esc(p.name)}</h3><table>${row('Проекты', p.projects.map(where).join(', '))}${row('Сегодня', spent(p.today))}${row('Лимит', perDay(p.limit))}${row('Всего', `${spent(p.total)}, ${some(p.total.tasks, 'задача', 'задачи', 'задач')}`)}${row('Правки', p.mode === 'edits' ? 'без вопросов' : 'с вашего разрешения')}</table>${p.blocked ? '<p><b>Доступ закрыт.</b></p>' : ''}`,
+      [[button('Лимит', (m) => say(`<h3>Дневной лимит, ${esc(p.name)}</h3><p>Когда деньги закончатся, агент остановится до завтра.</p>`, [...[0, 2, 4].map((n) => LIMITS.slice(n, n + 2).map((l) => button(l === null ? 'Без лимита' : money(l), set({ limit: l }), l === p.limit ? 'primary' : undefined))), [button('‹ Назад', (x) => person(id, x))]], { at: m })), button(p.mode === 'edits' ? 'Спрашивать о правках' : 'Не спрашивать о правках', set({ mode: p.mode === 'edits' ? 'ask' : 'edits' }))],
+        [p.blocked ? button('Открыть доступ', set({ blocked: false }), 'primary') : button('Закрыть доступ', set({ blocked: true }), 'danger'), button('Убрать из списка', (m) => say(`<h3>Убрать ${esc(p.name)}?</h3><p>Вернуться можно будет только по новому приглашению. Сессии останутся у вас.</p>`, [[button('Отмена', (x) => person(id, x)), button('Убрать', async (x) => { await rpc('admin.remove', { id }); await admin(x); }, 'danger')]], { at: m }))], toAdmin()], { at });
+  }
+  async function invite(at) {
+    const { projects: list } = await rpc('admin.get');
+    if (!list.length) return say('<h3>Сначала откройте проект</h3><p>Человек получает доступ к выбранному проекту, а у вас пока нет ни одного.</p>', [[button('Выбрать проект', projects, 'primary')], toAdmin()], { at });
+    await say('<h3>К какому проекту дать доступ?</h3><p>Человек сможет прочитать в нём все файлы, даже файлы с ключами. Каждую правку и команду будете одобрять вы. Расход модели оплачиваете вы, лимит $1 в день, потом его можно изменить.</p>',
+      [...list.slice(0, PAGE).map((spec) => [button(where(spec), async (m) => {
+        const i = await rpc('admin.invite', { projects: [spec] });
+        await say(`<h3>Приглашение в ${esc(where(spec))}</h3><p>Перешлите эту ссылку. Она действует сутки и только для одного человека.</p><pre>${esc(i.link)}</pre>`, [[button('Отменить приглашение', async (x) => { await rpc('admin.uninvite', { id: i.id }); await admin(x); })], toAdmin()], { at: m });
+      })]), toAdmin()], { at });
+  }
+
   /* Сообщения пользователя */
   async function task(text) {
     const s = await state(), c = (await current()) || choice;
@@ -246,21 +293,21 @@ export function createBot({ api, rpc, chat, memory = {}, save = () => {}, log = 
     if (runs.has(id) || s.sessions.find((x) => x.id === id)?.running) {
       if (!runs.has(id)) draw(live(await rpc('session.get', { id })));
       const q = queue.get(id) || []; q.push(text); queue.set(id, q);
-      if (q.length === 1) await note(runs.get(id)?.waiting ? 'Сначала решите, что делать с действием выше. Это сообщение прочитаю сразу после.' : 'Прочитаю, как только закончу. Остановить сейчас: /stop');
+      if (q.length === 1) await note(runs.get(id)?.waiting ? (guest ? 'Владелец ещё не ответил на запрос выше. Это сообщение прочитаю сразу после его ответа.' : 'Сначала решите, что делать с действием выше. Это сообщение прочитаю сразу после.') : 'Прочитаю, как только закончу. Остановить сейчас: /stop');
       return;
     }
     await rpc('chat.send', { id, text });
   }
   async function hello() {
     const s = await state(), ready = s.providers.some((p) => p.ready);
-    await say(`<img src="tg://photo?id=hello"/><h2>Что построим сегодня?</h2><p>Опишите задачу обычными словами. Я прочитаю проект, внесу правки и запущу тесты, а перед каждым изменением спрошу разрешение.</p><p>${memory.spec ? `Проект <b>${esc(where(memory.spec))}</b>` : 'Проект не выбран'}${choice.model ? `, модель <b>${esc(modelName(choice.model))}</b>` : ''}.</p>`,
-      !memory.spec ? [[button('Выбрать проект', () => projects(), 'primary')]] : !ready || !choice.model ? [[button('Выбрать модель', () => models(), 'primary')]] : ideas(), { media: { media: [{ id: 'hello', media: { type: 'photo', media: { file: 'hello.jpg' } } }] } });
+    await say(`<img src="tg://photo?id=hello"/><h2>Что построим сегодня?</h2><p>Опишите задачу обычными словами. Я прочитаю проект, внесу правки и запущу тесты, а перед каждым изменением спрошу разрешение${guest ? ' у владельца бота' : ''}.</p><p>${memory.spec ? `Проект <b>${esc(where(memory.spec))}</b>` : 'Проект не выбран'}${choice.model ? `, модель <b>${esc(modelName(choice.model))}</b>` : ''}.</p>`,
+      !memory.spec ? [[button('Выбрать проект', () => projects(), 'primary')]] : !guest && (!ready || !choice.model) ? [[button('Выбрать модель', () => models(), 'primary')]] : ideas(), { media: { media: [{ id: 'hello', media: { type: 'photo', media: { file: 'hello.jpg' } } }] } });
   }
   async function stop() {
     const s = await current(); if (!s?.running) return note('Сейчас я ничего не делаю.');
     await rpc('chat.stop', { id: s.id });
   }
-  const RUN = { start: hello, help: hello, new: () => fresh(), sessions: () => list(), changes: () => diff(), settings: () => settings(), project: () => projects(), model: () => models(), stop };
+  const RUN = { start: hello, help: hello, new: () => fresh(), sessions: () => list(), changes: () => diff(), settings: () => settings(), project: () => projects(), stop, ...(!guest && { model: () => models(), admin: () => admin() }) };
   // Пользователь мог прислать текст с оформлением: собираем его в обычную строку.
   const flat = (x) => (typeof x === 'string' ? x : Array.isArray(x) ? x.map(flat).join('') : x && typeof x === 'object' ? ('text' in x ? flat(x.text) : '') + (x.blocks || x.items || []).map(flat).join('\n') : '');
   let part = null; // длинный текст Telegram делит на несколько сообщений
@@ -291,6 +338,8 @@ export function createBot({ api, rpc, chat, memory = {}, save = () => {}, log = 
   }
   return {
     onEvent, hello,
+    // Короткое известие; id открывает карточку человека.
+    tell: (html, id) => say(html, id ? [[button('Права и лимит', () => person(id))]] : []).catch((e) => log(e.message)),
     onUpdate(u) {
       if (u.message) return inTurn(() => onMessage(u.message));
       if (u.callback_query) return onCallback(u.callback_query).catch((e) => log(e.message));

@@ -11,6 +11,9 @@ export const IDEAS = [
   ['check', 'Написать тесты', 'Для функции, файла или модуля', 'Напиши тесты для '],
   ['diff', 'Проверить изменения', 'Что может сломаться до коммита', 'Посмотри мои незакоммиченные изменения и скажи, что в них может сломаться.'],
 ];
+// Доллары для людей: мелочь не превращается в «$0.00».
+export const money = (x) => (!x ? '$0' : x < 0.01 ? 'меньше $0.01' : `$${x.toFixed(2)}`);
+export const spent = (x) => (x.rough && x.cost >= 0.01 ? '≈' : '') + money(x.cost);
 export const lines = (t) => (t ? String(t).replace(/\n$/, '').split('\n') : []);
 export const sizeOf = (i) => (i.name === 'edit_file' ? [lines(i.input.new_text).length, lines(i.input.old_text).length] : i.name === 'write_file' ? [lines(i.input.content).length, 0] : null);
 

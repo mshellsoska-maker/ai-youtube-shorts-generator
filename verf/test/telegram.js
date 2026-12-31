@@ -23,7 +23,7 @@ export function checkRich(m, draft) {
 }
 export async function mockTelegram(token) {
   const queue = [], log = [], bad = [], chat = new Map(); let id = 100, update = 5000, wake = null, fail = null;
-  const user = { id: 777, is_bot: false, first_name: 'Анна' }, room = { id: 777, type: 'private' };
+  const user = { id: 777, is_bot: false, first_name: 'Анна' }, room = { id: 777, type: 'private' }, rooms = new Set([777]);
   const methods = {
     getMe: () => ({ id: 42, is_bot: true, first_name: 'Verf', username: 'verf_test_bot' }),
     getMyDescription: () => ({ description: '' }), getUserProfilePhotos: () => ({ total_count: 0, photos: [] }),
@@ -40,7 +40,7 @@ export async function mockTelegram(token) {
     sendDocument: (p) => put(p),
     editMessageText: (p) => { assert.ok(chat.has(p.message_id)); if (p.rich_message) checkRich(p.rich_message); chat.set(p.message_id, { ...p }); return { message_id: p.message_id }; },
   };
-  const put = (p) => { chat.set(++id, p); return { message_id: id, date: 0, chat: room }; };
+  const put = (p) => { chat.set(++id, p); return { message_id: id, date: 0, chat: { id: p.chat_id, type: 'private' } }; };
   const srv = http.createServer(async (req, res) => {
     const m = new RegExp(`^/bot${token}/(\\w+)$`).exec(req.url), chunksIn = []; for await (const c of req) chunksIn.push(c);
     const send = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(body)); };
@@ -54,14 +54,24 @@ export async function mockTelegram(token) {
     try {
       assert.ok(methods[m[1]], `нет метода ${m[1]}`);
       for (const row of p.reply_markup?.inline_keyboard || []) for (const b of row) { assert.ok(b.text); assert.ok(Buffer.byteLength(b.callback_data) <= 64); assert.ok([undefined, 'primary', 'danger', 'success'].includes(b.style)); }
-      if (/^send|^edit/.test(m[1])) assert.equal(p.chat_id, room.id);
+      if (/^send|^edit/.test(m[1])) assert.ok(rooms.has(p.chat_id), `чужой чат ${p.chat_id}`);
       send(200, { ok: true, result: await methods[m[1]](p) });
     } catch (e) { bad.push(`${m[1]}: ${e.message}\n${JSON.stringify(p).slice(0, 600)}`); send(400, { ok: false, error_code: 400, description: `Bad Request: ${e.message}` }); }
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const push = (u) => { queue.push({ update_id: ++update, ...u }); wake?.(); };
   const now = () => Math.floor(Date.now() / 1000);
+  // Чат другого человека: видит только свои сообщения и нажимает только свои кнопки.
+  const as = (who) => {
+    const place = { id: who.id, type: 'private' }, mine = () => [...chat.entries()].filter(([, m]) => m.chat_id === who.id); rooms.add(who.id);
+    return {
+      all: () => mine().map(([, m]) => m), text: (text) => push({ message: { message_id: ++id, from: who, chat: place, date: now(), text } }),
+      find: (re) => mine().findLast(([, m]) => re.test(m.rich_message?.html || m.text || '')),
+      press(re) { for (const [message_id, m] of mine().reverse()) for (const b of (m.reply_markup?.inline_keyboard || []).flat()) if (re.test(b.text)) { push({ callback_query: { id: String(++id), from: who, message: { message_id, chat: place }, data: b.callback_data } }); return b; } throw new Error(`Нет кнопки ${re}`); },
+    };
+  };
   return {
+    as,
     url: `http://127.0.0.1:${srv.address().port}`, log, bad, chat, push, user,
     fail: (fn) => { fail = fn; },
     text: (text, more) => push({ message: { message_id: ++id, from: user, chat: room, date: now(), text, ...more } }),

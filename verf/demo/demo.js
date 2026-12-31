@@ -14,8 +14,8 @@
   const mk = (title, ago, log, more = {}) => ({ id: id(), title, updated: now - ago, workspace: spec, provider: 'anthropic', model: 'claude-opus-5-6', effort: '', mode: 'ask', usage: { input: 18240, output: 2110, cached: 96400, cost: 0.1344, unpriced: false }, log: log.map((x) => ({ id: id(), ...x })), ...more });
   const T = (name, input, output, status = 'ok') => ({ kind: 'tool', name, input, output, status });
   let sessions = [
-    mk('Обновить nginx на сервере', 0.1 * hour, [{ kind: 'user', text: 'Включи сжатие ответов в nginx на этом сервере' }, { kind: 'text', text: 'Сжатие сейчас выключено. Добавлю его в отдельный файл настроек и перед перезагрузкой проверю конфигурацию.' }, T('write_file', { path: 'nginx/gzip.conf', content: 'gzip on;\ngzip_types text/css application/javascript application/json;\ngzip_min_length 1024;\n' }, 'Wrote nginx/gzip.conf'), T('run_command', { command: 'sudo nginx -t && sudo systemctl reload nginx' }, '', 'ask')], { workspace: ssh, running: true, waiting: true }),
-    mk('Почему медленно открывается каталог', 26 * hour, [{ kind: 'user', text: 'Почему медленно открывается каталог?' }, { kind: 'thinking', text: 'Сначала посмотрю, сколько запросов уходит в базу на одну страницу.' }, T('search', { pattern: 'db\\.query', path: 'src' }, 'src/catalog.js:14: const photos = await db.query(...)'), { kind: 'text', text: 'Страница делает **отдельный запрос за фотографиями каждого товара**. На 48 товаров выходит 49 запросов.\n\n| Вариант | Запросов |\n|---|---|\n| Сейчас | 49 |\n| Одним запросом | 2 |\n\nМогу переписать загрузку так:\n\n```js\nconst photos = await db.query(\n  \'select * from photos where product_id = any($1)\',\n  [products.map((p) => p.id)],\n);\n```\n\nПереписать?' }]),
+    mk('Обновить nginx на сервере', 0.1 * hour, [{ kind: 'user', text: 'Включи сжатие ответов в nginx на этом сервере' }, { kind: 'text', text: 'Сжатие сейчас выключено. Добавлю его в отдельный файл настроек и перед перезагрузкой проверю конфигурацию.' }, T('write_file', { path: 'nginx/gzip.conf', content: 'gzip on;\ngzip_types text/css application/javascript application/json;\ngzip_min_length 1024;\n' }, 'Wrote nginx/gzip.conf'), T('run_command', { command: 'sudo nginx -t && sudo systemctl reload nginx' }, '', 'ask')], { workspace: ssh, running: true, waiting: true, by: 'Олег' }),
+    mk('Почему медленно открывается каталог', 26 * hour, [{ kind: 'user', text: 'Почему медленно открывается каталог?' }, { kind: 'thinking', text: 'Сначала посмотрю, сколько запросов уходит в базу на одну страницу.' }, T('search', { pattern: 'db\\.query', path: 'src' }, 'src/catalog.js:14: const photos = await db.query(...)'), { kind: 'text', text: 'Страница делает **отдельный запрос за фотографиями каждого товара**. На 48 товаров выходит 49 запросов.\n\n| Вариант | Запросов |\n|---|---|\n| Сейчас | 49 |\n| Одним запросом | 2 |\n\nМогу переписать загрузку так:\n\n```js\nconst photos = await db.query(\n  \'select * from photos where product_id = any($1)\',\n  [products.map((p) => p.id)],\n);\n```\n\nПереписать?' }], { by: 'Мария' }),
     mk('Утренняя проверка тестов', 30 * hour, [{ kind: 'user', text: 'Запусти тесты и расскажи, что сломалось' }, T('run_command', { command: 'npm test' }, '# pass 2\n# fail 0\n(exit code 0)'), { kind: 'text', text: 'Оба теста прошли, чинить нечего.' }], { scheduled: true, mode: 'edits' }),
     mk('Описание проекта для новичков', 80 * hour, [{ kind: 'user', text: 'Напиши короткий README' }, T('write_file', { path: 'README.md', content: files['README.md'] }, 'Wrote README.md'), { kind: 'text', text: 'README готов: что это за проект и как запустить тесты.' }]),
   ];
@@ -27,9 +27,21 @@
 
   let sock; const answers = new Map(), stops = new Set();
   const send = (event) => sock.onmessage({ data: JSON.stringify({ event }) });
-  const brief = (s) => ({ id: s.id, title: s.title, updated: s.updated, workspace: s.workspace, scheduled: s.scheduled, running: s.running, waiting: s.waiting });
+  const brief = (s) => ({ id: s.id, title: s.title, updated: s.updated, workspace: s.workspace, scheduled: s.scheduled, by: s.by, running: s.running, waiting: s.waiting });
   const list = () => [...sessions].sort((a, b) => b.updated - a.updated).map(brief);
-  const state = () => ({ providers, recent, last, plugins, schedule, sessions: list() });
+  const state = () => ({ providers, recent, last, plugins, schedule, telegram: { on: true, fixed: true, username: '', owner: 'Анна', error: '', link: '' }, admin: adminView(), sessions: list() });
+  // Выдуманные люди и расходы для админ-панели.
+  let people = [
+    { id: 1, name: 'Мария', username: 'maria_demo', projects: [spec], mode: 'ask', limit: 1, blocked: false, added: now - 24 * 24 * hour, seen: now - 2 * hour, today: { tasks: 3, cost: 0.34 }, total: { tasks: 41, cost: 6.12 } },
+    { id: 2, name: 'Олег', username: 'oleg_demo', projects: [ssh], mode: 'edits', limit: 3, blocked: false, added: now - 16 * 24 * hour, seen: now - 3 * hour, today: { tasks: 5, cost: 2.61 }, total: { tasks: 58, cost: 19.4 } },
+    { id: 3, name: 'Ирина', username: '', projects: [spec, ssh], mode: 'ask', limit: 0.5, blocked: true, added: now - 27 * 24 * hour, seen: now - 200 * hour, today: { tasks: 0, cost: 0 }, total: { tasks: 7, cost: 0.93 } },
+  ], invites = [], paused = false;
+  const past = [0.4, 1.1, 0.9, 0, 0, 1.7, 2.2, 1.3, 0.8, 2.6, 0, 0.2, 1.9, 2.4, 3.1, 1.2, 0.7, 0, 0.3, 2.8, 4.32, 3.4, 1.6, 2.1, 0, 0, 2.3, 1.8, 2.9];
+  const adminView = () => {
+    const me = { tasks: 4, cost: 0.62 + sessions.reduce((n, s) => n + (s.turns !== undefined ? s.usage.cost : 0), 0) }, today = people.reduce((r, p) => ({ tasks: r.tasks + p.today.tasks, cost: r.cost + p.today.cost }), me);
+    const day = (i) => { const d = new Date(now - (29 - i) * 24 * hour); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+    return { paused, projects: recent, me: { today: me }, people, invites, days: [...past.map((cost, i) => ({ day: day(i), cost, tasks: Math.round(cost * 4) })), { day: day(29), ...today }], recent: [...sessions].sort((a, b) => b.updated - a.updated).filter((s) => s.log.length).map((s) => ({ id: s.id, title: s.title, updated: s.updated, workspace: s.workspace, by: s.by || '', scheduled: !!s.scheduled, cost: s.usage.cost })) };
+  };
   const get = (i) => { const s = sessions.find((x) => x.id === i); if (!s) throw new Error('Сессия не найдена'); return s; };
   const no = (t) => { throw new Error(t); };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -114,6 +126,13 @@
     'plugin.delete'({ id: i }) { plugins = plugins.filter((p) => p.id !== i); return state(); },
     'task.save'(t) { if (!t.name || !t.prompt) no('Нужны название и задание'); schedule = t.id ? schedule.map((x) => (x.id === t.id ? t : x)) : [...schedule, { ...t, id: id() }]; return state(); },
     'task.delete'({ id: i }) { schedule = schedule.filter((t) => t.id !== i); return state(); },
+    'telegram.save': () => no('В демо бот не подключается. Не вводите сюда настоящий ключ.'), 'telegram.off': () => no('В демо бот не отключается'), 'telegram.invite': state,
+    'admin.get': adminView,
+    'admin.invite'(p) { if (!p.projects.length) no('Выберите хотя бы один проект'); const i = { id: id(), until: Date.now() + 24 * hour, mode: 'ask', limit: 1, ...p, link: 'https://example.com/demo-invite' }; invites.push(i); setTimeout(() => send({ type: 'admin', admin: adminView() })); return i; },
+    'admin.uninvite'({ id: i }) { invites = invites.filter((x) => x.id !== i); return adminView(); },
+    'admin.update'({ id: i, ...p }) { if (p.projects && !p.projects.length) no('Выберите хотя бы один проект'); people = people.map((x) => (x.id === i ? { ...x, ...p } : x)).sort((a, b) => a.blocked - b.blocked); return adminView(); },
+    'admin.remove'({ id: i }) { people = people.filter((x) => x.id !== i); return adminView(); },
+    'admin.pause'({ on }) { paused = on; return adminView(); },
     'term.open'() { const i = id(); terms.set(i, ''); setTimeout(() => send({ type: 'term', id: i, data: prompt }), 60); return i; },
     'term.write'({ id: i, data }) {
       let line = terms.get(i), out = '';

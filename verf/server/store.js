@@ -23,6 +23,18 @@ export const config = { keys: {}, urls: {}, knownHosts: {}, recent: [], mcp: [],
 export const saveConfig = () => save(CONFIG, config);
 export const newId = () => crypto.randomUUID();
 
+// Учёт по дням: кто сколько задач дал и сколько потратил. guess: примерный расход там, где сервис не сообщает цену.
+// who: window, owner, schedule или номер гостя бота.
+const STATS = path.join(DIR, 'stats.json');
+export const stats = load(STATS, {});
+export const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+export function track(who, add) {
+  const row = ((stats[dayKey()] ??= {})[who] ??= { tasks: 0, cost: 0, guess: 0, tokens: 0 });
+  for (const [k, v] of Object.entries(add)) row[k] += v || 0;
+  for (const d of Object.keys(stats).sort().slice(0, -400)) delete stats[d];
+  save(STATS, stats);
+}
+
 const cache = new Map();
 for (const f of fs.readdirSync(SESSIONS)) {
   if (!f.endsWith('.json')) continue;

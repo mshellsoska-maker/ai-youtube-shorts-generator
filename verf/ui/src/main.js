@@ -3,14 +3,14 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import qrcode from 'qrcode-generator';
 import { basicSetup, EditorView } from 'codemirror';
 import { keymap } from '@codemirror/view';
 import { LanguageDescription, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import { tags as T, highlightTree, classHighlighter } from '@lezer/highlight';
 import { icon, hero, robot } from './art.js';
-import { EFFORT, MODES, IDEAS, base, modelName, where, some, lines, sizeOf, parseDiff } from '../../server/shared.js';
+import { adminPage, qr } from './admin.js';
+import { EFFORT, MODES, IDEAS, base, modelName, where, some, lines, sizeOf, parseDiff, spent } from '../../server/shared.js';
 
 const $ = (id) => document.getElementById(id);
 // Весь текст попадает в страницу как текст; разметкой считаются только собственные значки (html).
@@ -54,7 +54,7 @@ const rpc = (method, params) => new Promise((resolve, reject) => {
 });
 
 /* Состояние */
-const st = { providers: [], recent: [], plugins: [], schedule: [], telegram: {}, sessions: [], cur: null, spec: null, choice: { mode: 'ask', effort: '' }, busy: '', found: null, changes: new Map() };
+const st = { providers: [], recent: [], plugins: [], schedule: [], telegram: {}, admin: null, sessions: [], cur: null, spec: null, choice: { mode: 'ask', effort: '' }, busy: '', found: null, changes: new Map() };
 const touch = matchMedia('(pointer: coarse)').matches, phone = matchMedia('(max-width:720px),(pointer:coarse) and (max-height:500px)'), narrow = () => phone.matches;
 const SHORT = { ask: 'Спрашивает', edits: 'Правит сам', auto: 'Полный доступ' };
 
@@ -65,16 +65,23 @@ async function boot() {
   if (!st.spec && st.recent[0]?.type === 'local') await openProject(st.recent[0]).catch(() => {});
   draw();
 }
-function draw() { drawSessions(); drawBar(); drawLog(); drawPanel(); }
+function draw() { drawSessions(); drawBar(); drawLog(); drawPanel(); admin.draw(); }
+// Админ-панель занимает место чата; любая открытая сессия возвращает чат обратно.
+function showAdmin(on) {
+  if (on === !$('admin').hidden) return;
+  $('admin').hidden = !on; document.body.classList.toggle('admin', on); $('side').className = ''; $('nav-admin').classList.toggle('here', on);
+  drawBar(); if (on) { $('admin').scrollTop = 0; admin.draw(true); } else drawPanel();
+}
 
 function onEvent(e) {
-  if (e.type === 'telegram') { st.telegram = e.telegram; drawState(); if (dlg.open && dlg.querySelector('.tg')) telegramBox(true); return; }
-  if (e.type === 'sessions') { st.sessions = e.list; return drawSessions(); }
+  if (e.type === 'admin') { st.admin = e.admin; drawState(); return admin.draw(); }
+  if (e.type === 'telegram') { st.telegram = e.telegram; drawState(); admin.draw(); if (dlg.open && dlg.querySelector('.tg')) telegramBox(true); return; }
+  if (e.type === 'sessions') { st.sessions = e.list; admin.draw(); return drawSessions(); }
   if (e.type === 'term') return term?.id === e.id && term.x.write(e.data);
   if (e.type === 'term-exit') { if (term?.id === e.id) { term = null; $('term-box').replaceChildren(h('.empty', {}, h('button.btn', { onclick: guard(openTerm) }, 'Открыть терминал заново'))); } return; }
   if (e.type === 'changed') return changed();
   const c = st.cur;
-  if (e.type === 'state') { const s = st.sessions.find((x) => x.id === e.session); if (s) { s.running = e.running; s.waiting = !!e.waiting; s.title = e.title; drawSessions(); } }
+  if (e.type === 'state') { const s = st.sessions.find((x) => x.id === e.session); if (s) { s.running = e.running; s.waiting = !!e.waiting; s.title = e.title; drawSessions(); admin.draw(); } }
   if (!c || e.session !== c.id) return;
   const item = c.log.find((i) => i.id === e.id);
   switch (e.type) {
@@ -95,8 +102,8 @@ function drawState() {
   if ($('mark').className !== face) { $('mark').className = face; $('mark').innerHTML = robot(face); }
   $('state').textContent = wait ? `Ждёт вас: ${wait}` : run ? `В работе: ${run}` : 'Готов к работе';
   const on = st.schedule.filter((t) => t.enabled).length, pl = st.plugins.filter((p) => p.enabled).length, keys = st.providers.filter((p) => p.hasKey);
-  const tg = st.telegram || {};
-  for (const [id, note] of [['nav-telegram', tg.error ? 'Нет связи' : tg.owner ? 'Подключён' : tg.on ? 'Откройте бота' : 'Подключить'], ['nav-schedule', on ? some(on, 'задание', 'задания', 'заданий') : 'Нет заданий'], ['nav-plugins', pl ? some(pl, 'включён', 'включены', 'включено') : 'Нет'], ['nav-models', keys.length > 1 ? some(keys.length, 'сервис', 'сервиса', 'сервисов') : keys[0]?.name || 'Подключить']]) $(id).lastChild.textContent = note;
+  const tg = st.telegram || {}, today = st.admin?.days.at(-1); $('nav-admin').classList.toggle('day', !!today?.cost);
+  for (const [id, note] of [['nav-admin', today?.cost ? spent(today) : 'Люди, расходы'], ['nav-telegram', tg.error ? 'Нет связи' : tg.owner ? 'Подключён' : tg.on ? 'Откройте бота' : 'Подключить'], ['nav-schedule', on ? some(on, 'задание', 'задания', 'заданий') : 'Нет заданий'], ['nav-plugins', pl ? some(pl, 'включён', 'включены', 'включено') : 'Нет'], ['nav-models', keys.length > 1 ? some(keys.length, 'сервис', 'сервиса', 'сервисов') : keys[0]?.name || 'Подключить']]) $(id).lastChild.textContent = note;
 }
 function drawSessions() {
   drawState();
@@ -105,13 +112,13 @@ function drawSessions() {
   const ago = (t) => { const m = Math.max(0, Date.now() - t) / 6e4; return m < 1 ? 'сейчас' : m < 60 ? `${Math.floor(m)} мин` : `${Math.floor(m / 60)} ч`; };
   let seen = '';
   $('sessions').replaceChildren(...(list.length ? list.flatMap((s) => [day(s.updated) !== seen && h('.day', {}, seen = day(s.updated)), h('.s' + (s.id === st.cur?.id ? '.on' : '') + (s.waiting ? '.wait' : s.running ? '.run' : ''), {},
-    h('button.t', { onclick: guard(() => openSession(s.id)) }, h('b', {}, s.title), (s.waiting || s.running || s.scheduled || JSON.stringify(s.workspace) !== JSON.stringify(st.spec)) && h('small', {}, s.waiting ? 'Ждёт вашего решения' : s.running ? 'Работает' : s.scheduled ? 'По расписанию' : where(s.workspace))),
+    h('button.t', { onclick: guard(() => openSession(s.id)) }, h('b', {}, s.title), (s.waiting || s.running || s.scheduled || s.by || JSON.stringify(s.workspace) !== JSON.stringify(st.spec)) && h('small', {}, (s.by ? `${s.by}: ` : '') + (s.waiting ? 'ждёт вашего решения' : s.running ? 'работает' : s.scheduled ? 'по расписанию' : where(s.workspace)).replace(/^./, (x) => (s.by || !(s.waiting || s.running || s.scheduled) ? x : x.toUpperCase())))),
     s.updated >= mid && h('time', {}, ago(s.updated)), h('button.x', { html: icon('x'), title: 'Удалить сессию', 'aria-label': 'Удалить сессию', onclick: guard(() => removeSession(s)) }))]).filter(Boolean)
     : [h('.none', {}, st.found ? 'Ничего не найдено' : 'Здесь появятся ваши сессии')]));
 }
 async function openSession(id) {
   const s = await rpc('session.get', { id });
-  $('side').className = '';
+  $('side').className = ''; showAdmin(false);
   await openProject(s.workspace);
   st.cur = s; st.busy = ''; if (narrow()) tab = ''; draw(); $('log').scrollTop = 1e9;
 }
@@ -120,7 +127,7 @@ async function removeSession(s) {
   await rpc('session.delete', { id: s.id });
   if (st.cur?.id === s.id) { st.cur = null; draw(); }
 }
-function newSession() { st.cur = null; st.busy = ''; $('side').className = ''; if (narrow()) tab = ''; draw(); if (!touch) $('input').focus(); }
+function newSession() { showAdmin(false); st.cur = null; st.busy = ''; $('side').className = ''; if (narrow()) tab = ''; draw(); if (!touch) $('input').focus(); }
 
 /* Чат */
 const near = () => { const l = $('log'); return l.scrollHeight - l.scrollTop - l.clientHeight < 80; };
@@ -242,7 +249,7 @@ function view(i) {
 const choice = () => st.cur || st.choice;
 function drawBar() {
   const c = choice();
-  $('title').textContent = st.cur?.title || 'Новая сессия';
+  $('title').textContent = $('admin').hidden ? st.cur?.title || 'Новая сессия' : 'Админ-панель';
   $('project').replaceChildren(...label(st.spec?.type === 'ssh' ? 'server' : 'folder', st.spec ? where(st.spec) : 'Открыть проект'));
   $('project').title = st.spec?.path || ''; $('project').disabled = !!st.cur;
   $('model').replaceChildren(...label('chip', c.model ? modelName(c.model) : 'Выбрать модель')); $('model').title = c.model || '';
@@ -542,17 +549,17 @@ async function telegramBox(quiet) {
   let t = st.telegram || {};
   if (!quiet && t.on && !t.owner) { Object.assign(st, await rpc('telegram.invite').catch(() => ({}))); t = st.telegram; }
   const bad = h('.bad', {}, t.error || ''), key = h('input', { type: 'password', placeholder: '123456789:AAE…', autocomplete: 'off', 'aria-label': 'Ключ бота' });
-  const off = async () => { if (await confirmBox('Отключить бота?', 'Он перестанет отвечать, ключ будет удалён с этого компьютера. Сессии останутся.', 'Отключить')) { Object.assign(st, await rpc('telegram.off')); } telegramBox(); };
+  const off = async () => { if (await confirmBox('Отключить бота?', 'Он перестанет отвечать, а ключ и список людей удалятся с этого компьютера. Сессии останутся.', 'Отключить')) { Object.assign(st, await rpc('telegram.off')); admin.draw(); } telegramBox(); };
   const save = async () => { bad.textContent = 'Подключаю…'; try { Object.assign(st, await rpc('telegram.save', { token: key.value })); drawState(); telegramBox(true); } catch (e) { bad.textContent = e.message; } };
   const step = (n, ...text) => h('.step', {}, h('i', {}, n), h('div', {}, ...text)), out = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
   if (!t.on) return box(h('h2.tg', {}, 'Telegram'), h('p', {}, 'Ставьте задачи с телефона. Бот пришлёт ответ и спросит разрешение на каждую правку.'),
     h('.group.steps', {}, step(1, 'Откройте ', out('https://t.me/BotFather', '@BotFather'), ' и отправьте ему /newbot'), step(2, 'Придумайте боту имя'), step(3, 'Скопируйте сюда ключ, который он пришлёт')), h('label', {}, 'Ключ бота', key), bad,
     h('.foot', {}, closeBtn('Отмена'), h('button.btn.main', { onclick: save }, 'Подключить')));
-  if (t.owner) return box(h('h2.tg', {}, 'Telegram'), h('.rowi.list', {}, h('span', { html: robot(t.error ? 'error' : 'happy'), style: 'width:44px' }), h('div', {}, h('b', {}, t.username ? `@${t.username}` : 'Бот'), h('small', {}, `Слушается только вас: ${t.owner}`)), !t.fixed && bin('бота', off)), bad,
+  if (t.owner) return box(h('h2.tg', {}, 'Telegram'), h('.rowi.list', {}, h('span', { html: robot(t.error ? 'error' : 'happy'), style: 'width:44px' }), h('div', {}, h('b', {}, t.username ? `@${t.username}` : 'Бот'), h('small', {}, `Владелец: ${t.owner}`)), !t.fixed && bin('бота', off)), bad,
     h('p', {}, 'Бот отвечает, пока Verf запущен на этом компьютере. Переписка и фрагменты кода проходят через серверы Telegram.'), h('.foot', {}, closeBtn(), t.username && h('a.btn.main', { href: `https://t.me/${t.username}`, target: '_blank', rel: 'noopener' }, 'Открыть бота')));
   let code = null;
-  if (t.link) { const q = qrcode(0, 'M'); q.addData(t.link); q.make(); code = h('.qr', { html: q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }) }); }
-  box(h('h2.tg', {}, 'Остался один шаг'), h('p', {}, 'Наведите камеру телефона на код и нажмите в Telegram «Начать». Бот запомнит вас и не будет отвечать никому другому.'), code || (!t.error && h('.empty', {}, 'Связываюсь с Telegram…')), bad,
+  if (t.link) code = h('.qr', { html: qr(t.link) });
+  box(h('h2.tg', {}, 'Остался один шаг'), h('p', {}, 'Наведите камеру телефона на код и нажмите в Telegram «Начать». Бот запомнит вас как владельца. Другие смогут писать ему только по вашему приглашению.'), code || (!t.error && h('.empty', {}, 'Связываюсь с Telegram…')), bad,
     t.link && h('p.fine', {}, 'Код действует 15 минут и только один раз. Никому его не показывайте.'), h('.foot', {}, !t.fixed && h('button.btn', { onclick: off }, 'Отключить'), t.link ? h('a.btn.main', { href: t.link, target: '_blank', rel: 'noopener' }, 'Открыть здесь') : closeBtn()));
 }
 const toggle = (name, on, fn) => h('input.sw', { type: 'checkbox', checked: on, 'aria-label': `Включить «${name}»`, onchange: fn });
@@ -571,7 +578,9 @@ function scheduleBox(add = !st.schedule.length) {
 }
 
 /* Запуск */
-for (const [id, ic, t, fn] of [['new', 'plus', 'Новая сессия', newSession], ['nav-telegram', 'plane', 'Telegram', () => telegramBox()], ['nav-schedule', 'clock', 'Расписание', scheduleBox], ['nav-plugins', 'plug', 'Плагины', pluginsBox], ['nav-models', 'chip', 'Модели', modelsBox]]) { $(id).replaceChildren(...label(ic, t), ...(id === 'new' ? [] : [h('small')])); $(id).onclick = () => { $(id).classList.add('lit'); fn(); }; }
+const admin = adminPage({ st, el: $('admin'), h, rpc, guard, box, closeBtn, confirmBox, openSession, connect: () => telegramBox() });
+$('shut').innerHTML = icon('x'); $('shut').onclick = () => showAdmin(false);
+for (const [id, ic, t, fn] of [['new', 'plus', 'Новая сессия', newSession], ['nav-admin', 'bars', 'Админ-панель', () => showAdmin(true)], ['nav-telegram', 'plane', 'Telegram', () => telegramBox()], ['nav-schedule', 'clock', 'Расписание', scheduleBox], ['nav-plugins', 'plug', 'Плагины', pluginsBox], ['nav-models', 'chip', 'Модели', modelsBox]]) { $(id).replaceChildren(...label(ic, t), ...(id === 'new' ? [] : [h('small')])); $(id).onclick = () => { if (id !== 'nav-admin') $(id).classList.add('lit'); fn(); }; }
 dlg.addEventListener('close', () => { for (const b of document.querySelectorAll('.lit')) b.classList.remove('lit'); });
 const fold = (on) => { document.body.classList.toggle('wide', on); localStorage.wide = document.body.classList.contains('wide') ? 1 : ''; };
 fold(!!localStorage.wide);

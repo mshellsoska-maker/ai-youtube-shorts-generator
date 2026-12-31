@@ -13,9 +13,11 @@ export const TOOLS = [
 const EDITS = new Set(['edit_file', 'write_file']);
 const READS = new Set(['list_dir', 'read_file', 'search']);
 
-export function needsApproval(name, mode) {
+// Запись в .git меняет то, что git потом сам запускает, поэтому это не простая правка: о ней спрашиваем и в режиме «Правки без вопросов».
+const HOOKS = /(^|[\\/])(\.git|git~1)[. ]*([\\/]|$)/i;
+export function needsApproval(name, mode, input) {
   if (READS.has(name) || mode === 'auto') return false;
-  return !(mode === 'edits' && EDITS.has(name));
+  return !(mode === 'edits' && EDITS.has(name) && !HOOKS.test(input?.path || ''));
 }
 export function checkInput(name, input) {
   const schema = TOOLS.find((t) => t.name === name)?.input_schema;

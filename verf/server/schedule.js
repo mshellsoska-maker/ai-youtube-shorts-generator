@@ -23,6 +23,6 @@ export function tick(onCreate, now = new Date()) {
     t.lastRun = day(now); saveConfig();
     const s = sessions.create({ title: t.name, workspace: t.workspace, provider: t.provider, model: t.model, effort: t.effort, mode: t.mode, scheduled: true });
     onCreate(s);
-    send(s.id, t.prompt);
+    send(s.id, t.prompt, 'schedule');
   }
 }

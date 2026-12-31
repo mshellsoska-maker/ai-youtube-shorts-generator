@@ -57,15 +57,28 @@ export async function listModels(id) {
   return out;
 }
 
-// Возвращает { content, stop, usage, cost, note }. emit получает кусочки ответа по мере появления.
+// Цены приходят вместе со списком моделей. После перезапуска его ещё никто не открывал, поэтому запрашиваем сами, один раз.
+const listed = new Map();
+function prices(id, model) {
+  if (id === 'anthropic' || catalog.has(`${id}/${model}`)) return null;
+  if (!listed.has(id)) listed.set(id, listModels(id).catch(() => { listed.delete(id); }));
+  return Promise.race([listed.get(id), new Promise((r) => { setTimeout(r, 10_000).unref(); })]);
+}
+// Примерная цена за миллион токенов для сервисов, которые её не сообщают. Нужна, чтобы работали лимиты.
+const ROUGH = { input: 3, cached: 0.3, output: 15 };
+
+// Возвращает { content, stop, usage, cost, guess, note }: cost равна null, если цена неизвестна, тогда guess это примерный расчёт. emit получает кусочки ответа по мере появления.
 export async function complete({ provider: id, model, effort, system, tools, messages, signal, emit }) {
   if (!model) throw new Error('Выберите модель');
+  const known = prices(id, model);
   const r = id === 'anthropic'
     ? await viaAnthropic({ id, model, effort, system, tools, messages, signal, emit })
     : await viaChat({ id, model, effort, system, tools, messages, signal, emit });
+  await known;
   const price = catalog.get(`${id}/${model}`)?.price || (id === 'anthropic' ? priceOf(r.model) : undefined);
   const k = price && /^claude-haiku-5-5/.test(r.model || model) && r.usage.input + r.usage.cached + r.usage.write > 100_000 ? 5 : 1;
   r.cost = price ? (k * (r.usage.input * price.input + r.usage.output * price.output + r.usage.cached * price.cached + r.usage.write * price.write)) / 1e6 : null;
+  r.guess = price || id === 'ollama' ? 0 : ((r.usage.input + r.usage.write) * ROUGH.input + r.usage.cached * ROUGH.cached + r.usage.output * ROUGH.output) / 1e6;
   return r;
 }
 

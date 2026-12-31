@@ -1,17 +1,20 @@
 // Связь с Telegram. Программа сама забирает сообщения, поэтому компьютеру не нужны ни внешний адрес, ни открытые порты.
-// Боту подчиняется один человек: тот, кто первым открыл одноразовую ссылку из окна Verf.
+// Владелец один: тот, кто первым открыл одноразовую ссылку из окна Verf. Остальным бот отвечает, только если владелец их пригласил.
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
-import { createBot, COMMANDS } from './bot.js';
+import { createBot, COMMANDS, GUEST_COMMANDS } from './bot.js';
+import { esc } from './text.js';
+import { where, money } from '../server/shared.js';
 
 const HOST = process.env.VERF_TELEGRAM_URL || 'https://api.telegram.org';
 const LINK_LIFE = 15 * 60_000;
 const ABOUT = 'Verf пишет и правит код в вашем проекте. Опишите задачу, а агент прочитает файлы, внесёт правки и запустит тесты. Перед каждым изменением он спросит разрешение.';
 const sleep = (ms, signal) => new Promise((ok) => { const t = setTimeout(ok, ms); signal?.addEventListener('abort', () => { clearTimeout(t); ok(); }, { once: true }); });
 
-export function telegram({ rpc, config, saveConfig, changed, log = (t) => console.error(`Telegram: ${t}`) }) {
+export function telegram({ rpc, config, saveConfig, changed, admin, stop, log = (t) => console.error(`Telegram: ${t}`) }) {
   const tg = config.telegram ??= {};
   const token = () => tg.token || process.env.VERF_TELEGRAM_TOKEN || '';
+  const PACE = Number(process.env.VERF_TELEGRAM_PACE) || 1000, guests = new Map(); // номер гостя → { person, bot }
   let ctl = null, bot = null, me = null, error = '', pass = null;
 
   async function api(method, params = {}, { signal = ctl?.signal, tries = 6, timeout = 30_000 } = {}) {
@@ -39,12 +42,23 @@ export function telegram({ rpc, config, saveConfig, changed, log = (t) => consol
   function invite() { if (!tg.owner && me) { pass = { code: crypto.randomBytes(18).toString('base64url'), until: Date.now() + LINK_LIFE }; } }
 
   function attach() {
-    bot = createBot({ api, rpc, chat: tg.owner.id, memory: tg.memory ??= {}, save: saveConfig, log, pace: Number(process.env.VERF_TELEGRAM_PACE) || 1000 });
+    bot = createBot({ api, rpc: (m, p) => rpc(m, m === 'chat.send' ? { ...p, who: 'owner' } : p), chat: tg.owner.id, memory: tg.memory ??= {}, save: saveConfig, log, pace: PACE });
+  }
+  // У каждого гостя свой бот: со своей очередью сообщений и только с теми вызовами, которые ему открыты.
+  function guestBot(p) {
+    let g = guests.get(p.id);
+    if (g?.person !== p) { g?.bot.close(); guests.set(p.id, g = { person: p, bot: createBot({ api, rpc: admin.guestRpc(p.id), chat: p.id, memory: p.memory, save: saveConfig, log, pace: PACE, guest: true }) }); }
+    return g.bot;
+  }
+  const commands = (id, list) => api('setMyCommands', { commands: list.map(([command, description]) => ({ command, description })), scope: { type: 'chat', chat_id: id } });
+  async function welcome(p) {
+    await guestBot(p).hello(); await commands(p.id, GUEST_COMMANDS).catch((e) => log(e.message));
+    await bot.tell(`<p><b>${esc(p.name)}</b> теперь пользуется ботом. ${p.projects.length > 1 ? 'Проекты' : 'Проект'}: ${esc(p.projects.map(where).join(', '))}. ${p.limit === null ? 'Без дневного лимита.' : `Лимит ${money(p.limit)} в день.`}</p>`, p.id);
   }
   // Оформление ставится, только если у бота ещё нет своего. Команды видит один владелец.
   async function dress() {
     const quiet = (p) => p.catch((e) => log(e.message));
-    await quiet(api('setMyCommands', { commands: COMMANDS.map(([command, description]) => ({ command, description })), scope: { type: 'chat', chat_id: tg.owner.id } }));
+    await quiet(commands(tg.owner.id, COMMANDS));
     if (!(await quiet(api('getMyDescription')))?.description) await quiet(api('setMyDescription', { description: ABOUT }));
     if ((await quiet(api('getUserProfilePhotos', { user_id: me.id, limit: 1 })))?.total_count === 0) await quiet(api('setMyProfilePhoto', { photo: { type: 'static', photo: { file: 'avatar.jpg' } } }));
   }
@@ -59,8 +73,11 @@ export function telegram({ rpc, config, saveConfig, changed, log = (t) => consol
       pass = null; tg.owner = { id, name: [from.first_name, from.last_name].filter(Boolean).join(' ') }; tg.memory = {}; saveConfig();
       attach(); update(); await bot.hello(); return dress();
     }
-    if (id !== tg.owner.id || chat.id !== tg.owner.id) return; // чужим бот не отвечает
-    return bot.onUpdate(u);
+    if (chat.id !== id) return;
+    if (id === tg.owner.id) return bot.onUpdate(u);
+    const code = /^\/start (\S+)$/.exec(u.message?.text || '')?.[1], fresh = code && admin.accept(code, from);
+    if (fresh) return welcome(fresh);
+    const p = admin.allowed(id); if (p) return guestBot(p).onUpdate(u); // чужим бот не отвечает
   }
 
   async function run(signal) {
@@ -89,7 +106,7 @@ export function telegram({ rpc, config, saveConfig, changed, log = (t) => consol
       }
     }
   }
-  const halt = () => { ctl?.abort(); bot?.close(); ctl = bot = me = pass = null; error = ''; };
+  const halt = () => { ctl?.abort(); bot?.close(); for (const g of guests.values()) g.bot.close(); guests.clear(); ctl = bot = me = pass = null; error = ''; };
   const start = () => { halt(); if (token()) { ctl = new AbortController(); run(ctl.signal); } };
 
   return {
@@ -100,12 +117,23 @@ export function telegram({ rpc, config, saveConfig, changed, log = (t) => consol
       const old = { ...tg }; halt(); tg.token = next;
       try { me = await api('getMe', {}, { tries: 1, timeout: 10_000 }); }
       catch (e) { tg.token = old.token; if (!old.token) delete tg.token; start(); throw e.code === 401 || e.code === 404 ? new Error('Telegram не принял этот ключ. Скопируйте его из @BotFather ещё раз.') : e; }
-      if (old.token !== next) { delete tg.owner; delete tg.offset; delete tg.memory; } // другой бот: владельца нужно подтвердить заново
+      if (old.token !== next) for (const k of ['owner', 'offset', 'memory', 'people', 'invites', 'paused']) delete tg[k]; // другой бот: владельца нужно подтвердить заново
       saveConfig(); start();
     },
     off() { halt(); for (const k of Object.keys(tg)) delete tg[k]; saveConfig(); start(); update(); },
     invite() { invite(); update(); },
-    event(e) { bot?.onEvent(e); },
+    link: (code) => (me ? `https://t.me/${me.username}?start=${code}` : ''),
+    // Каждый бот получает свою копию события и дописывает её сам. Гость узнаёт только о своих сессиях.
+    event(e, s) {
+      const p = s.by && admin.allowed(s.by);
+      bot?.onEvent(structuredClone({ ...e, by: s.by && admin.nameOf(s.by) }));
+      if (p && me) guestBot(p).onEvent(structuredClone(e));
+      if (e.type === 'usage' && p && s.who === String(p.id) && admin.over(p)) {
+        stop(e.session); if (!me) return;
+        guestBot(p).tell(`<p>Дневной лимит ${money(p.limit)} исчерпан. Продолжить можно завтра.</p>`);
+        bot?.tell(`<p>У <b>${esc(p.name)}</b> закончился дневной лимит ${money(p.limit)}.</p>`, p.id);
+      }
+    },
   };
 }
 

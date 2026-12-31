@@ -1,4 +1,4 @@
-import { sessions, newId } from './store.js';
+import { sessions, newId, track } from './store.js';
 import { openWorkspace } from './workspace.js';
 import { TOOLS, runTool, needsApproval, checkInput } from './tools.js';
 import { complete } from './providers.js';
@@ -28,13 +28,15 @@ export function answer(callId, ok) {
   waiting.delete(callId); w.resolve(ok);
 }
 
-export function send(id, text) {
+// who: от чьего имени идёт задача, на него записываются расходы.
+export function send(id, text, who = 'window') {
   const s = sessions.get(id);
   if (running.has(id)) throw new Error('Агент ещё работает');
   if (!text.trim()) throw new Error('Пустое сообщение');
   const ctl = new AbortController();
   running.set(id, ctl);
   if (!s.log.length && s.title === 'Новая сессия') s.title = text.trim().split('\n')[0].slice(0, 60);
+  s.who = who; track(who, { tasks: 1 });
   s.messages.push({ role: 'user', content: text });
   add(s, { kind: 'user', text });
   broadcast({ type: 'state', session: id, running: true, title: s.title });
@@ -90,6 +92,7 @@ async function loop(s, signal) {
     const u = s.usage;
     u.input += r.usage.input + r.usage.write; u.output += r.usage.output; u.cached += r.usage.cached;
     if (r.cost === null) u.unpriced = true; else u.cost += r.cost;
+    track(s.who || 'window', { cost: r.cost, guess: r.guess, tokens: r.usage.input + r.usage.write + r.usage.output });
     broadcast({ type: 'usage', session: s.id, usage: u });
 
     const bad = new Map();
@@ -118,7 +121,7 @@ async function loop(s, signal) {
         const item = add(s, { kind: 'tool', name: b.name, input: b.input, status: 'run', output: '' });
         const invalid = bad.get(b.id) || checkInput(b.name, b.input);
         if (invalid) { patch(s, item, { status: 'fail', output: invalid }); reply(b, invalid, true); continue; }
-        if (needsApproval(b.name, s.mode)) {
+        if (needsApproval(b.name, s.mode, b.input)) {
           patch(s, item, { status: 'ask' });
           const ok = await ask(s, item.id, signal);
           if (!ok) {
