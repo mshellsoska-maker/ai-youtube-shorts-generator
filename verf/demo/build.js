@@ -8,6 +8,6 @@ const swap = (s, a, b) => { if (!s.includes(a)) throw new Error(`Нет в index
 let html = fs.readFileSync(new URL('index.html', ui), 'utf8');
 html = swap(html, '<title>Verf</title>', '<title>Verf демо</title>\n<meta name="claude:search" content="Интерактивное демо Verf, чёрного приложения с ИИ-агентом для разработки и роботом-терминалом: чат, редактор кода, терминал и список изменений в одном окне. Можно отправить задачу, разрешить правку, открыть файлы и настройки. Данные вымышлены, модель имитируется.">');
 html = swap(html, '<b>Verf</b>', '<b>Verf <span style="color:var(--dim);font-weight:400;font-size:13px">демо</span></b>');
-html = swap(html, '<nav id="sessions"', '<div class="none">Данные и ответы вымышлены</div><nav id="sessions"');
+html = swap(html, '<nav class="tools"', '<div class="none">Данные и ответы вымышлены</div><nav class="tools"');
 html = swap(html, '<script type="module"', '<script src="demo.js"></script><script type="module"');
 fs.writeFileSync(new URL('index.html', out), html);

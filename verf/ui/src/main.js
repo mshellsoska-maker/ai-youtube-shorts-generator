@@ -7,7 +7,7 @@ import { basicSetup, EditorView } from 'codemirror';
 import { keymap } from '@codemirror/view';
 import { LanguageDescription, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
-import { tags as T } from '@lezer/highlight';
+import { tags as T, highlightTree, classHighlighter } from '@lezer/highlight';
 import { icon, hero, robot } from './art.js';
 
 const $ = (id) => document.getElementById(id);
@@ -83,7 +83,7 @@ function onEvent(e) {
     case 'state': c.running = e.running; c.title = e.title; if (e.usage) c.usage = e.usage; st.busy = ''; drawBar(); drawBusy(); break;
     case 'usage': c.usage = e.usage; drawUsage(); break;
     case 'busy': st.busy = e.tool; drawBusy(); break;
-    case 'item': st.busy = ''; if (!c.log.length) { $('log').replaceChildren(); $('ideas').replaceChildren(); $('chat').className = ''; } c.log.push(e.item); stick(() => { $('log').append(view(e.item)); drawBusy(); }); break;
+    case 'item': st.busy = ''; if (!c.log.length) { $('log').replaceChildren(); $('ideas').replaceChildren(); $('chat').className = ''; } c.log.push(e.item); stick(() => { const el = view(e.item); el.classList.add('in'); $('log').append(el); drawBusy(); }); break;
     case 'delta': if (item) { item.text += e.text; later(item); } break;
     case 'output': if (item) { item.output = (item.output + e.text).slice(-20000); later(item); } break;
     case 'patch': if (item) { Object.assign(item, e.fields); redraw(item); drawBusy(); } break;
@@ -92,7 +92,16 @@ function onEvent(e) {
 }
 
 /* Левая колонка */
+const some = (n, one, few, many) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? one : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? few : many}`;
+function drawState() {
+  const wait = st.sessions.filter((s) => s.waiting).length, run = st.sessions.filter((s) => s.running && !s.waiting).length, face = wait ? 'ask' : run ? 'work' : 'idle';
+  if ($('mark').className !== face) { $('mark').className = face; $('mark').innerHTML = robot(face); }
+  $('state').textContent = wait ? `Ждёт вас: ${wait}` : run ? `В работе: ${run}` : 'Готов к работе';
+  const on = st.schedule.filter((t) => t.enabled).length, pl = st.plugins.filter((p) => p.enabled).length, keys = st.providers.filter((p) => p.hasKey);
+  for (const [id, note] of [['nav-schedule', on ? some(on, 'задание', 'задания', 'заданий') : 'Нет заданий'], ['nav-plugins', pl ? some(pl, 'включён', 'включены', 'включено') : 'Нет'], ['nav-models', keys.length > 1 ? some(keys.length, 'сервис', 'сервиса', 'сервисов') : keys[0]?.name || 'Подключить']]) $(id).lastChild.textContent = note;
+}
 function drawSessions() {
+  drawState();
   const list = st.sessions.filter((s) => !st.found || st.found.has(s.id));
   const mid = new Date().setHours(0, 0, 0, 0), day = (t) => (t >= mid ? 'Сегодня' : t >= mid - 864e5 ? 'Вчера' : t >= mid - 6 * 864e5 ? 'На этой неделе' : 'Раньше');
   let seen = '';
@@ -157,7 +166,46 @@ function drawBusy() {
 }
 const NAMES = { list_dir: ['folder', 'Папка'], read_file: ['file', 'Чтение'], search: ['search', 'Поиск'], edit_file: ['pen', 'Правка'], write_file: ['pen', 'Запись'], run_command: ['term', 'Команда'] };
 const STATUS = { run: 'выполняется', ask: 'ждёт решения', ok: 'готово', fail: 'ошибка', denied: 'не выполнено' };
-const rows = (cls, sign, text) => (text ? h('pre.' + cls, {}, String(text).replace(/\n$/, '').split('\n').map((l) => h('span.l', { 'data-s': sign }, l || ' '))) : null);
+const langs = new Map();
+// Раскрашивает строку кода; marks отмечает изменившиеся куски.
+function paint(el, text, lang, marks = []) {
+  const cuts = new Set([0, text.length, ...marks.flat()]), spans = [];
+  if (lang) highlightTree(lang.language.parser.parse(text), classHighlighter, (a, b, cls) => { spans.push([a, b, cls]); cuts.add(a); cuts.add(b); });
+  const p = [...cuts].sort((a, b) => a - b);
+  el.replaceChildren(...(text ? p.slice(1).map((b, i) => { const a = p[i], s = h('span', {}, text.slice(a, b)); s.className = (spans.find((x) => x[0] <= a && x[1] >= b)?.[2] || '') + (marks.some(([f, t]) => a >= f && b <= t) ? ' mark' : ''); return s; }) : [' ']));
+}
+function withLang(desc, fn) {
+  if (!desc) return fn(null);
+  if (langs.has(desc)) return fn(langs.get(desc));
+  fn(null); desc.load().then((l) => { langs.set(desc, l); fn(l); }).catch(() => {});
+}
+// Какие куски строки l не встречаются в o: сравнение по словам, наибольшая общая последовательность.
+function changes(l, o) {
+  const a = l.match(/\w+|\s+|./gu) || [], b = o.match(/\w+|\s+|./gu) || [];
+  if (a.length * b.length > 4e4) return [];
+  const n = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) n[i][j] = a[i] === b[j] ? n[i + 1][j + 1] + 1 : Math.max(n[i + 1][j], n[i][j + 1]);
+  const out = []; let i = 0, j = 0, at = 0;
+  while (i < a.length) {
+    if (a[i] === b[j]) { at += a[i++].length; j++; } else if (j < b.length && n[i][j + 1] >= n[i + 1][j]) j++;
+    else { const end = at + a[i++].length; if (out.at(-1)?.[1] === at) out.at(-1)[1] = end; else out.push([at, end]); at = end; }
+  }
+  const sum = out.reduce((s, [f, t]) => s + t - f, 0);
+  return sum > l.length * 0.7 ? [] : out; // строка переписана целиком: отмечать нечего
+}
+const lines = (t) => (t ? String(t).replace(/\n$/, '').split('\n') : []);
+function rows(path, before, after) {
+  const a = lines(before), b = lines(after), all = [...a, ...b].filter((l) => l.trim());
+  // Общий отступ на узком экране только мешает читать. Для нового файла его нет смысла убирать.
+  const cut = a.length ? Math.min(...all.map((l) => l.match(/^\s*/)[0].length), 99) : 0, out = [];
+  const add = (list, other, cls, sign) => list.length && h('pre.' + cls, {}, list.map((full, i) => {
+    const l = full.slice(cut), el = h('span');
+    out.push([el, l, a.length === b.length ? changes(l, other[i].slice(cut)) : []]); return h('span.l', { 'data-s': sign }, el);
+  }));
+  const nodes = [add(a, b, 'del', '−'), add(b, a, 'add', '+')].filter(Boolean);
+  withLang(out.length < 1500 && LanguageDescription.matchFilename(languages, base(path || '')), (lang) => { for (const [el, l, marks] of out) paint(el, l, lang, marks); });
+  return nodes;
+}
 function view(i) {
   const id = 'i-' + i.id;
   if (i.kind === 'text') {
@@ -166,6 +214,7 @@ function view(i) {
       const lang = /language-([\w+#-]+)/.exec(pre.firstElementChild?.className)?.[1] || 'код', copy = h('button.icon', { html: icon('copy'), title: 'Скопировать', 'aria-label': 'Скопировать' });
       copy.onclick = guard(async () => { await navigator.clipboard.writeText(pre.textContent); copy.innerHTML = icon('check'); setTimeout(() => { copy.innerHTML = icon('copy'); }, 1500); });
       const box = h('.code'); pre.replaceWith(box); box.append(h('header', {}, lang, copy), pre);
+      const text = pre.textContent, desc = LanguageDescription.matchLanguageName(languages, lang, false); if (desc && text.length < 2e4) withLang(desc, (l) => { if (l) paint(pre.firstElementChild || pre, text, l); });
     }
     for (const x of el.querySelectorAll('[class]')) if (!x.closest('.code')) x.removeAttribute('class');
     return el;
@@ -175,16 +224,17 @@ function view(i) {
   const a = i.input || {}, [ic, name] = NAMES[i.name] || ['plug', 'Плагин'], n = (t) => (t ? String(t).replace(/\n$/, '').split('\n').length : 0);
   const size = i.name === 'edit_file' ? [n(a.new_text), n(a.old_text)] : i.name === 'write_file' ? [n(a.content), 0] : null;
   const d = h('details.tool.' + i.status, { id, open: i.status === 'ask' || (i.name === 'run_command' && i.status === 'run') },
+    i.status === 'ask' ? h('summary', {}, h('span.tile', { html: icon(ic) }), h('div', {}, h('b', {}, size ? base(a.path) : i.name === 'run_command' ? 'Выполнить команду' : i.name.replace(/^mcp__/, '')), h('small', {}, size ? `${name === 'Запись' ? 'Новый текст файла' : 'Правка'}${a.path.includes('/') ? ` в ${a.path.slice(0, a.path.lastIndexOf('/'))}` : ''}` : i.name === 'run_command' ? `в ${where(st.cur.workspace)}` : 'Плагин')), size && h('span.num', {}, h('i', {}, `+${size[0]}`), size[1] > 0 && h('s', {}, `−${size[1]}`))) :
     h('summary', {}, h('span', { html: icon(ic), style: 'display:flex' }), name, h('code', {}, a.command || (a.pattern ? `${a.pattern}  ${a.path || ''}` : a.path) || i.name.replace(/^mcp__/, '')),
       size && h('span.num', {}, h('i', {}, `+${size[0]}`), size[1] > 0 && h('s', {}, `−${size[1]}`)), i.status !== 'ok' && i.status !== 'ask' && h('em', {}, STATUS[i.status])));
   const out = h('.out');
-  if (i.name === 'edit_file') out.append(rows('del', '−', a.old_text), rows('add', '+', a.new_text));
-  else if (i.name === 'write_file') out.append(rows('add', '+', a.content));
+  if (i.name === 'edit_file') out.append(...rows(a.path, a.old_text, a.new_text));
+  else if (i.name === 'write_file') out.append(...rows(a.path, '', a.content));
   else if (i.name === 'run_command') out.append(h('pre', {}, '$ ' + a.command));
   else if (i.name.startsWith('mcp__')) out.append(h('pre', {}, JSON.stringify(a, null, 2)));
   if (i.output && !(size && i.status === 'ok')) out.append(h('pre', {}, i.output));
   if (out.children.length) d.append(out);
-  if (i.status === 'ask') d.append(h('.btns', {}, h('button.btn.main', { onclick: guard(() => rpc('chat.answer', { call: i.id, ok: true })) }, 'Разрешить'), h('button.btn', { onclick: guard(() => rpc('chat.answer', { call: i.id, ok: false })) }, 'Отклонить')));
+  if (i.status === 'ask') d.append(h('.btns', {}, h('button.btn.main', { onclick: guard(() => rpc('chat.answer', { call: i.id, ok: true })) }, h('span', { html: icon('check') }), 'Разрешить'), h('button.btn', { onclick: guard(() => rpc('chat.answer', { call: i.id, ok: false })) }, 'Отклонить')));
   return d;
 }
 
@@ -229,9 +279,16 @@ function grow() { const t = $('input'); t.style.height = 'auto'; t.style.height 
 
 /* Правая часть: файлы, терминал, изменения */
 let tab = '', term = null, editor = null, file = null;
+const TABS = [['files', 'folder', 'Файлы'], ['term', 'term', 'Терминал'], ['diff', 'diff', 'Изменения']], beam = h('i.beam');
+$('tabs').append(beam, ...[['', 'chat', 'Чат'], ...TABS].map(([id, ic, t]) => h('button' + (id ? '' : '.chat'), { title: t, 'aria-label': t, value: id, onclick: () => { if (id && !st.spec) return projectBox(); tab = tab === id && !narrow() ? '' : id; drawPanel(); } }, label(ic, t))));
+function light() {
+  const on = $('tabs').querySelector('.on'); beam.style.opacity = on?.offsetWidth ? 1 : 0;
+  if (on?.offsetWidth) { beam.style.width = `${on.offsetWidth}px`; beam.style.transform = `translateX(${on.offsetLeft}px)`; }
+}
+new ResizeObserver(light).observe($('tabs'));
 function drawPanel() {
-  const TABS = [['files', 'folder', 'Файлы'], ['term', 'term', 'Терминал'], ['diff', 'diff', 'Изменения']];
-  $('tabs').replaceChildren(h('button.chat' + (tab ? '' : '.on'), { onclick: () => { tab = ''; drawPanel(); } }, label('chat', 'Чат')), ...TABS.map(([id, ic, t]) => h('button' + (tab === id ? '.on' : ''), { title: t, 'aria-label': t, disabled: !st.spec, onclick: () => { tab = tab === id && !narrow() ? '' : id; drawPanel(); } }, label(ic, t))));
+  for (const b of $('tabs').querySelectorAll('button')) b.classList.toggle('on', b.value === tab);
+  light();
   $('panel').hidden = !tab || !st.spec;
   for (const [id] of TABS) $('p-' + id).hidden = tab !== id;
   if (!st.spec) return;
@@ -300,15 +357,21 @@ async function drawDiff() {
   const g = await rpc('git', { spec: st.spec }), box = $('p-diff');
   if (!g.repo) return box.replaceChildren(h('.empty', {}, 'В этой папке нет репозитория Git, поэтому сравнивать не с чем.'));
   if (!g.files.length) return box.replaceChildren(h('.empty', {}, h('span', { html: robot('happy') }), `Изменений нет. Ветка ${g.branch}.`));
+  let name = '', n = 0;
   const cls = (l) => (l.startsWith('diff ') ? '.fhead' : /^(@@|index |--- |\+\+\+ |new file|deleted)/.test(l) ? '.hunk' : l[0] === '+' ? '.add' : l[0] === '-' ? '.del' : '');
   box.replaceChildren(h('b', {}, `Ветка ${g.branch}`), h('ul.files', {}, g.files.map((f) => h('li', {}, h('b', {}, f.status === '??' ? 'нов' : f.status), f.path))),
-    h('pre', {}, g.diff.split('\n').filter((l) => !/^(index [\da-f]|--- (a\/|\/dev)|\+\+\+ (b\/|\/dev))/.test(l)).slice(0, 5000).map((l) => h('div' + cls(l), {}, l.startsWith('diff ') ? l.replace(/^diff --git a\/.* b\//, '') : l || ' '))));
+    h('pre', {}, g.diff.split('\n').filter((l) => !/^(index [\da-f]|--- (a\/|\/dev)|\+\+\+ (b\/|\/dev))/.test(l)).slice(0, 5000).map((l) => {
+      if (l.startsWith('diff ')) { name = l.replace(/^diff --git a\/.* b\//, ''); return h('div.fhead', {}, name); }
+      const el = h('div' + cls(l), {}, l || ' ');
+      if (!/hunk/.test(cls(l)) && l && n++ < 1500) withLang(LanguageDescription.matchFilename(languages, base(name)), (lang) => { if (!lang) return; const t = h('span'); paint(t, l.slice(1), lang); el.replaceChildren(l[0], t); });
+      return el;
+    })));
 }
 
 /* Окна */
 const dlg = $('dlg'); dlg.tabIndex = -1; dlg.autofocus = touch; // на телефоне окно не должно сразу вызывать клавиатуру
 dlg.onclick = (e) => { if (e.target === dlg && e.clientY < dlg.getBoundingClientRect().top) dlg.close(); };
-function box(...kids) { dlg.replaceChildren(...kids.flat(3).filter(Boolean)); if (!dlg.open) dlg.showModal(); }
+function box(...kids) { drawState(); dlg.replaceChildren(...kids.flat(3).filter(Boolean)); if (!dlg.open) dlg.showModal(); }
 const closeBtn = (t = 'Закрыть') => h('button.btn', { type: 'button', onclick: () => dlg.close() }, t);
 function confirmBox(title, text, yes, extra) {
   return new Promise((res) => {
@@ -437,10 +500,11 @@ function scheduleBox(add = !st.schedule.length) {
 }
 
 /* Запуск */
-for (const [id, ic, t, fn] of [['new', 'plus', 'Новая сессия', newSession], ['nav-schedule', 'clock', 'Расписание', scheduleBox], ['nav-plugins', 'plug', 'Плагины', pluginsBox], ['nav-models', 'key', 'Модели', modelsBox]]) { $(id).replaceChildren(...label(ic, t)); $(id).onclick = () => fn(); }
+for (const [id, ic, t, fn] of [['new', 'plus', 'Новая сессия', newSession], ['nav-schedule', 'clock', 'Расписание', scheduleBox], ['nav-plugins', 'plug', 'Плагины', pluginsBox], ['nav-models', 'chip', 'Модели', modelsBox]]) { $(id).replaceChildren(...label(ic, t), ...(id === 'new' ? [] : [h('small')])); $(id).onclick = () => { $(id).classList.add('lit'); fn(); }; }
+dlg.addEventListener('close', () => { for (const b of document.querySelectorAll('.lit')) b.classList.remove('lit'); });
 const fold = (on) => { document.body.classList.toggle('wide', on); localStorage.wide = document.body.classList.contains('wide') ? 1 : ''; };
 fold(!!localStorage.wide);
-$('mark').innerHTML = robot(); $('fold').innerHTML = $('menu').innerHTML = icon('side'); $('find-i').innerHTML = icon('search'); $('fold').onclick = () => fold(true);
+$('fold').innerHTML = $('menu').innerHTML = icon('side'); $('find-i').innerHTML = icon('search'); $('fold').onclick = () => fold(true);
 $('menu').onclick = (e) => { e.stopPropagation(); if (narrow()) $('side').classList.toggle('on'); else fold(false); };
 addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || dlg.open || e.target.closest?.('.xterm, .cm-editor')) return;
