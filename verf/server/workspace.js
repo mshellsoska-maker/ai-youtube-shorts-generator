@@ -55,6 +55,26 @@ class Workspace {
     await this.mkdirp(this.path.dirname(abs));
     await this.writeFile(abs, text);
   }
+  // Байты файла; null, если его нет.
+  async bytes(rel, max = MAX_FILE) {
+    const abs = await this.resolve(rel), st = await this.lstat(abs);
+    if (!st) return null;
+    if (st.isDirectory()) throw err(`Это папка: ${rel}`);
+    if (st.size > max) throw err(`Файл больше ${Math.round(max / 1024 / 1024)} МБ: ${rel}`);
+    return this.readFile(abs);
+  }
+  async remove(rel) { const abs = await this.resolve(rel); if (await this.lstat(abs)) await this.unlink(abs); }
+  async relative(rel) { return this.path.relative(await this.realpath(this.spec.path), await this.resolve(rel)); }
+  // Файлы, в названии которых есть q.
+  async find(q) {
+    const out = [], root = await this.resolve('.');
+    if (!this.win) {
+      const r = await this.exec(`find . -type d \\( ${SKIP.map((d) => `-name ${d}`).join(' -o ')} \\) -prune -o -type f -ipath ${quote(`*${q.replace(/[*?[\]\\]/g, '\\$&')}*`)} -print 2>/dev/null | head -n 60`, { timeout: 20_000 });
+      return r.output.split('\n').filter(Boolean).map((l) => l.replace(/^\.\//, ''));
+    }
+    const walk = async (dir) => { for (const e of await this.readdir(dir)) { if (out.length >= 60) return; const full = this.path.join(dir, e.name); if (e.dir) { if (!SKIP.includes(e.name)) await walk(full); } else { const rel = this.path.relative(root, full); if (rel.toLowerCase().includes(q.toLowerCase())) out.push(rel); } } };
+    await walk(root); return out;
+  }
   async search(pattern, rel = '.', signal) {
     const abs = await this.resolve(rel);
     if (this.win) return this.searchJs(pattern, abs);
@@ -98,6 +118,8 @@ class LocalWorkspace extends Workspace {
   lstat(p) { return fs.lstat(p).catch((e) => { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null; throw e; }); }
   readFile(p) { return fs.readFile(p); }
   writeFile(p, t) { return fs.writeFile(p, t); }
+  unlink(p) { return fs.unlink(p); }
+  q(s) { return this.win ? `'${String(s).replaceAll("'", "''")}'` : quote(s); }
   mkdirp(p) { return fs.mkdir(p, { recursive: true }); }
   async readdir(p) { return (await fs.readdir(p, { withFileTypes: true })).map((d) => ({ name: d.name, dir: d.isDirectory() })); }
   home() { return os.homedir(); }
@@ -198,6 +220,8 @@ class SshWorkspace extends Workspace {
   lstat(p) { return this.sftp('lstat', p).catch((e) => { if (e.code === 2) return null; throw e; }); }
   readFile(p) { return this.sftp('readFile', p); }
   writeFile(p, t) { return this.sftp('writeFile', p, t); }
+  unlink(p) { return this.sftp('unlink', p); }
+  q(s) { return quote(s); }
   async mkdirp(p) {
     const r = await this.run(`mkdir -p -- ${quote(p)}`);
     if (r.code !== 0) throw err(r.output);

@@ -26,11 +26,12 @@ function fill(box, mid, p, content) {
 function put(p, content) { drop(); const mid = ++id, box = el('div', 'm'); shown.set(mid, box); fill(box, mid, p, content); log.append(box); down(); return { message_id: mid }; }
 function drop() { draft?.remove(); draft = null; $('state').textContent = 'бот'; }
 let timer; const toast = (t) => { $('toast').textContent = t; $('toast').className = 'on'; clearTimeout(timer); timer = setTimeout(() => { $('toast').className = ''; }, 3500); };
-const text = (t) => el('div', 'b', t);
+const text = (t) => el('div', 'b', t), chip = (name, size) => el('div', 'b file', el('i', '', name.split('.').pop().slice(0, 4)), el('div', '', name, el('small', '', `${Math.ceil(size / 1024)} КБ`)));
 
 const methods = {
   sendRichMessage: (p) => put(p, body(p.rich_message.html)), sendMessage: (p) => put(p, text(p.text)),
-  sendDocument: (p) => put(p, el('div', 'b file', el('i', '', p.document.file.split('.').pop().slice(0, 4)), el('div', '', p.document.file, el('small', '', `${Math.ceil(p.document.text.length / 1024)} КБ`)))),
+  sendDocument: (p) => put(p, chip(p.document.file, (p.document.text ?? p.document.data).length)), sendPhoto: (p) => methods.sendDocument({ ...p, document: p.photo }),
+  deleteMessage(p) { shown.get(p.message_id)?.remove(); return true; },
   editMessageText(p) { const box = shown.get(p.message_id), stay = near(); if (box) fill(box, p.message_id, p, p.rich_message ? body(p.rich_message.html) : text(p.text)); if (stay) down(); return { message_id: p.message_id }; },
   sendRichMessageDraft(p) {
     const stay = near(); $('state').textContent = 'печатает…';
@@ -42,18 +43,32 @@ const methods = {
 const api = async (method, p) => { await new Promise((r) => setTimeout(r, 40)); return methods[method]?.(p) ?? true; };
 
 const sock = new WebSocket('ws://demo/'), calls = new Map(); let n = 0;
-const rpc = (method, params) => new Promise((ok, no) => { calls.set(++n, { ok, no }); sock.send(JSON.stringify({ id: n, method, params })); });
-sock.onmessage = (m) => { const d = JSON.parse(m.data); if (d.event) return bot.onEvent(d.event); const c = calls.get(d.id); calls.delete(d.id); if (d.error) c.no(new Error(d.error.message)); else c.ok(d.result); };
+// Содержимое файлов остаётся на странице, сценарию хватает названия и размера.
+const rpc = async (method, params) => { if (method === 'file.add') { const { name, data } = params, kind = /\.(png|jpe?g|gif|webp)$/i.test(name) ? 'image' : 'text'; params = { name, size: data.length, kind }; } const r = await raw(method, params); return method === 'fs.bytes' ? new TextEncoder().encode(r) : r; };
+const raw = (method, params) => new Promise((ok, no) => { calls.set(++n, { ok, no }); sock.send(JSON.stringify({ id: n, method, params })); });
+sock.onmessage = (m) => { const d = JSON.parse(m.data); if (d.event) return bot.onEvent(d.event); const c = calls.get(d.id); calls.delete(d.id); if (d.error) c.no(Object.assign(new Error(d.error.message), { code: d.error.code })); else c.ok(d.result); };
 
 function send(t) {
   if (!t.trim()) return;
   menu(false); input.value = ''; input.placeholder = 'Сообщение'; grow(); log.append(el('div', 'm me', text(t.trim()))); down();
   bot.onUpdate({ message: { message_id: ++id, from: user, chat, date: Date.now() / 1000, text: t.trim() } });
 }
-const grow = () => { input.style.height = 'auto'; input.style.height = `${input.scrollHeight}px`; $('go').className = input.value.trim() ? 'on' : ''; };
+// Файл с этого устройства: показывается в переписке и никуда не уходит.
+const given = new Map(), download = async (f) => given.get(f.file_id) || new Uint8Array();
+$('clip').onclick = () => $('pick').click();
+$('pick').onchange = async () => {
+  const f = $('pick').files[0]; $('pick').value = ''; if (!f) return; if (f.size > 2e7) return toast('Файл больше 20 МБ, Telegram такой боту не отдаст');
+  const data = new Uint8Array(await f.arrayBuffer()), file_id = `u${++id}`, caption = input.value.trim(), box = el('div', 'm me', chip(f.name, f.size)); given.set(file_id, data); if (caption) box.append(text(caption)); log.append(box); input.value = ''; grow(); down();
+  bot.onUpdate({ message: { message_id: ++id, from: user, chat, date: Date.now() / 1000, document: { file_id, file_name: f.name, file_size: f.size }, ...(caption && { caption }) } });
+};
+$('mic').onclick = () => {
+  toast('Микрофон не включается: это заготовленная запись'); log.append(el('div', 'm me', el('div', 'b voice', el('i', '', '▶'), el('span', '', ...[7, 12, 18, 9, 15, 22, 14, 8, 17, 20, 11, 6, 13, 19, 10, 7].map((h) => { const x = el('s'); x.style.height = `${h}px`; return x; })), '0:06'))); down();
+  bot.onUpdate({ message: { message_id: ++id, from: user, chat, date: Date.now() / 1000, voice: { file_id: 'voice', duration: 6 } } });
+};
+const grow = () => { input.style.height = 'auto'; input.style.height = `${input.scrollHeight}px`; const on = !!input.value.trim(); $('go').hidden = !on; $('mic').hidden = on; };
 const menu = (on) => { $('menu').hidden = !on; $('cmd').setAttribute('aria-expanded', on); };
 $('menu').append(...COMMANDS.map(([c, t]) => { const b = el('button', '', el('b', '', `/${c}`), el('span', '', t)); b.onclick = () => send(`/${c}`); return b; }));
 $('cmd').onclick = () => menu($('menu').hidden); log.onclick = () => menu(false);
 input.oninput = grow; input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(pointer:coarse)').matches) { e.preventDefault(); send(input.value); } };
 document.querySelector('form').onsubmit = (e) => { e.preventDefault(); send(input.value); };
-sock.onopen = () => { bot = createBot({ api, rpc, chat: 1, pace: 160, log: console.error }); send('/start'); };
+sock.onopen = () => { bot = createBot({ api, download, rpc, chat: 1, pace: 160, log: console.error }); send('/start'); };

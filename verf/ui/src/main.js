@@ -75,6 +75,7 @@ function showAdmin(on) {
 
 function onEvent(e) {
   if (e.type === 'admin') { st.admin = e.admin; drawState(); return admin.draw(); }
+  if (e.type === 'schedule') { st.schedule = e.schedule; return drawState(); }
   if (e.type === 'telegram') { st.telegram = e.telegram; drawState(); admin.draw(); if (dlg.open && dlg.querySelector('.tg')) telegramBox(true); return; }
   if (e.type === 'sessions') { st.sessions = e.list; admin.draw(); return drawSessions(); }
   if (e.type === 'term') return term?.id === e.id && term.x.write(e.data);
@@ -170,7 +171,7 @@ function edited(c) {
   const from = c.log.findLastIndex((i) => i.kind === 'user'), done = c.log.slice(from + 1).filter((i) => i.status === 'ok' && (i.name === 'edit_file' || i.name === 'write_file'));
   return done.length ? done.reduce((r, i) => { const [a, b] = sizeOf(i); return [r[0], r[1] + a, r[2] + b]; }, [new Set(done.map((i) => i.input.path)).size, 0, 0]) : null;
 }
-const NAMES = { list_dir: ['folder', 'Папка'], read_file: ['file', 'Чтение'], search: ['search', 'Поиск'], edit_file: ['pen', 'Правка'], write_file: ['pen', 'Запись'], run_command: ['term', 'Команда'] };
+const NAMES = { list_dir: ['folder', 'Папка'], read_file: ['file', 'Чтение'], search: ['search', 'Поиск'], edit_file: ['pen', 'Правка'], write_file: ['pen', 'Запись'], run_command: ['term', 'Команда'], save_attachment: ['file', 'Вложение'], send_file: ['plane', 'Отправка'] };
 const STATUS = { run: 'выполняется', ask: 'ждёт решения', ok: 'готово', fail: 'ошибка', denied: 'не выполнено' };
 const langs = new Map();
 // Раскрашивает строку кода; marks отмечает изменившиеся куски.
@@ -225,13 +226,13 @@ function view(i) {
     return el;
   }
   if (i.kind === 'thinking') return h('details.m-thinking', { id, hidden: !i.text }, h('summary', {}, 'Ход мысли'), h('div', {}, i.text));
-  if (i.kind !== 'tool') return h('.m-' + i.kind, { id }, i.text);
+  if (i.kind !== 'tool') return h('.m-' + i.kind, { id }, i.text, i.files && h('small.att', {}, i.files.map((f) => h('span', {}, h('i', { html: icon('file') }), f.name))));
   const a = i.input || {}, [ic, name] = NAMES[i.name] || ['plug', 'Плагин'], size = i.input && sizeOf(i), cmd = i.name === 'run_command';
   // Код возврата нужен модели, человеку хватает отметки в строке.
   const end = cmd && /\n?\((exit code (-?\d+|null)|stopped[^()]*)\)\s*$/.exec(i.output || ''), output = end ? i.output.slice(0, end.index) : i.output;
   const state = i.status === 'ok' ? '' : i.status === 'fail' && end ? (end[2] ? `код ${end[2]}` : 'остановлено') : STATUS[i.status];
   const d = h('details.tool.' + i.status, { id, open: i.status === 'ask' || (i.name === 'run_command' && i.status === 'run') },
-    i.status === 'ask' ? h('summary', {}, h('span.tile', { html: icon(ic) }), h('div', {}, h('b', {}, size ? base(a.path) : i.name === 'run_command' ? 'Выполнить команду' : i.name.replace(/^mcp__/, '')), h('small', {}, size ? `${name === 'Запись' ? 'Новый текст файла' : 'Правка'}${a.path.includes('/') ? ` в ${a.path.slice(0, a.path.lastIndexOf('/'))}` : ''}` : i.name === 'run_command' ? `в ${where(st.cur.workspace)}` : 'Плагин')), size && h('span.num', {}, h('i', {}, `+${size[0]}`), size[1] > 0 && h('s', {}, `−${size[1]}`))) :
+    i.status === 'ask' ? h('summary', {}, h('span.tile', { html: icon(ic) }), h('div', {}, h('b', {}, size ? base(a.path) : i.name === 'run_command' ? 'Выполнить команду' : i.name === 'save_attachment' ? 'Сохранить вложение в проект' : i.name.replace(/^mcp__/, '')), h('small', {}, size ? `${name === 'Запись' ? 'Новый текст файла' : 'Правка'}${a.path.includes('/') ? ` в ${a.path.slice(0, a.path.lastIndexOf('/'))}` : ''}` : i.name === 'run_command' ? `в ${where(st.cur.workspace)}` : i.name === 'save_attachment' ? `${a.name} → ${a.path}` : 'Плагин')), size && h('span.num', {}, h('i', {}, `+${size[0]}`), size[1] > 0 && h('s', {}, `−${size[1]}`))) :
     h('summary', {}, h('span', { html: icon(ic), style: 'display:flex' }), name, h('code', {}, a.command || (a.pattern ? `${a.pattern}  ${a.path || ''}` : a.path) || i.name.replace(/^mcp__/, '')),
       size && h('span.num', {}, h('i', {}, `+${size[0]}`), size[1] > 0 && h('s', {}, `−${size[1]}`)), state ? h('em', {}, state) : cmd && h('span.ok', { html: icon('check'), title: 'Команда завершилась успешно' })));
   const out = h('.out');
@@ -572,7 +573,7 @@ function scheduleBox(add = !st.schedule.length) {
   const save = async (t) => { try { Object.assign(st, await rpc('task.save', t)); scheduleBox(); } catch (e) { bad.textContent = e.message; } };
   const { provider, model, effort } = choice();
   box(h('h2', {}, 'Расписание'), h('p', {}, 'Задания выполняются, пока Verf запущен. Действия, на которые нужны права, ждут вашего решения в сессии.'),
-    st.schedule.map((t) => h('.rowi.list', {}, h('div', {}, h('b', {}, t.name), h('small', {}, `${t.time}, ${DAYS.filter(([d]) => t.days.includes(d)).map((d) => d[1]).join(' ')}. ${where(t.workspace)}, ${modelName(t.model)}`)), toggle(t.name, t.enabled, () => save({ ...t, enabled: !t.enabled })), bin(t.name, async () => { Object.assign(st, await rpc('task.delete', { id: t.id })); scheduleBox(); }))),
+    st.schedule.map((t) => h('.rowi.list', {}, h('div', {}, h('b', {}, t.name), h('small', {}, `${t.at ? `Один раз, ${new Date(t.at).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}` : `${t.time}, ${DAYS.filter(([d]) => t.days.includes(d)).map((d) => d[1]).join(' ')}`}. ${where(t.workspace)}, ${modelName(t.model)}`)), toggle(t.name, t.enabled, () => save({ ...t, enabled: !t.enabled })), bin(t.name, async () => { Object.assign(st, await rpc('task.delete', { id: t.id })); scheduleBox(); }))),
     add && [name.el, prompt.el, h('.two', {}, time.el, mode.el), h('.days', {}, days), h('p', {}, st.spec && model ? `Проект ${where(st.spec)}, модель ${modelName(model)}` : 'Сначала откройте проект и выберите модель.')], bad,
     h('.foot', {}, closeBtn(), h('button.btn.main', { onclick: () => (!add ? scheduleBox(true) : save({ name: name.input.value, prompt: prompt.input.value, time: time.input.value, mode: mode.input.value, days: days.map((d) => d.querySelector('input')).filter((i) => i.checked).map((i) => Number(i.value)), workspace: st.spec, provider, model, effort, enabled: true })) }, add ? 'Добавить' : 'Новое задание')));
 }

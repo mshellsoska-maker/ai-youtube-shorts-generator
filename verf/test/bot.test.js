@@ -73,10 +73,10 @@ test('задача проходит от выбора проекта до ито
   const [, edited] = await seen(/Правка в[\s\S]*✓ Готово/); assert.equal(edited.reply_markup, undefined, 'кнопки исчезли');
   tg.press(/^Разрешить$/);
   const [, end] = await seen(/цена <b>исправлена/);
-  assert.match(end.rich_message.html, /3 действия[\s\S]*Чтение <code>src\/price\.js/); assert.match(end.reply_markup.inline_keyboard[0][0].text, /1 файл изменён\s+\+1 −1/);
+  assert.match(end.rich_message.html, /3 действия[\s\S]*Чтение <code>src\/price\.js/); assert.match(end.reply_markup.inline_keyboard[0][0].text, /^1 файл\s+\+1 −1/);
   assert.match((await seen(/Выполнить команду[\s\S]*✓ Выполнено/))[1].rich_message.html, /price = 2/);
   assert.ok(tg.log.some(([k, p]) => k === 'sendRichMessageDraft' && p.can_stop), 'ответ виден по мере набора');
-  tg.press(/1 файл изменён/); await seen(/<h3>1 файл изменён[\s\S]*-export const price = 1;\n\+export const price = 2;/);
+  tg.press(/^1 файл/); await seen(/<h3>1 файл изменён[\s\S]*-export const price = 1;\n\+export const price = 2;/);
   assert.deepEqual(tg.bad, []);
 });
 
@@ -182,10 +182,10 @@ test('гость: приглашение, свои проекты, решени�
 test('гостю недоступны чужие вызовы, проекты и сессии', async () => {
   const { createAdmin } = await import('../bot/admin.js'), store = await import('../server/store.js');
   const guest = createAdmin({ tg: () => store.config.telegram, save() {}, sessions: store.sessions, stats: store.stats, dayKey: store.dayKey, rpc: (k, p) => call(k, p), stop() {}, last: () => store.config.last, recent: () => store.config.recent }).guestRpc(888);
-  for (const k of ['chat.answer', 'session.update', 'session.delete', 'session.search', 'browse', 'fs.read', 'fs.write', 'fs.list', 'provider.save', 'choice.save', 'plugin.save', 'task.save', 'telegram.off', 'admin.get', 'admin.update', 'term.open', 'constructor']) await assert.rejects(guest(k, {}), /только владелец/, k);
+  for (const k of ['chat.answer', 'session.delete', 'browse', 'fs.write', 'file.save', 'shell.run', 'git.do', 'git.message', 'undo.get', 'undo.run', 'machine', 'task.run', 'models.list', 'provider.save', 'choice.save', 'plugin.save', 'task.save', 'telegram.off', 'admin.get', 'admin.update', 'term.open', 'constructor']) await assert.rejects(guest(k, {}), /только владелец/, k);
   const st = await guest('state'); assert.deepEqual(st.recent.map((r) => r.path), [root]); assert.ok(st.sessions.length > 0); assert.ok(!/hasKey|"url"|plugins|schedule|telegram/.test(JSON.stringify(st)));
-  const alien = (await call('state')).sessions.find((s) => !s.by); for (const k of ['session.get', 'chat.send', 'chat.stop']) await assert.rejects(guest(k, { id: alien.id, text: 'x' }), /не найдена/, k);
-  for (const k of ['git', 'project.open']) await assert.rejects(guest(k, { spec: { type: 'local', path: path.join(tmp, 'secret') } }), /не открыт/, k);
+  const alien = (await call('state')).sessions.find((s) => !s.by); for (const k of ['session.get', 'session.update', 'chat.send', 'chat.stop']) await assert.rejects(guest(k, { id: alien.id, text: 'x' }), /не найдена/, k);
+  for (const k of ['git', 'project.open', 'fs.list', 'fs.read', 'fs.bytes', 'fs.find', 'fs.search']) await assert.rejects(guest(k, { spec: { type: 'local', path: path.join(tmp, 'secret') } }), /не открыт/, k);
   await assert.rejects(guest('session.create', { workspace: { type: 'local', path: '/etc' } }), /не открыт/);
 });
 

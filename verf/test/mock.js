@@ -1,12 +1,14 @@
 import http from 'node:http';
 // Сервер моделей для тестов: отдаёт заранее заданные ходы и запоминает запросы.
 export async function mockModels(turns) {
-  const seen = [];
+  const seen = [], heard = [];
   const srv = http.createServer(async (req, res) => {
-    let body = ''; for await (const c of req) body += c;
+    const raw = []; for await (const c of req) raw.push(c); const body = Buffer.concat(raw).toString();
+    if (req.url.endsWith('/audio/transcriptions')) { const f = await new Response(Buffer.concat(raw), { headers: { 'content-type': req.headers['content-type'] } }).formData(); heard.push({ model: f.get('model'), name: f.get('file').name, size: f.get('file').size, key: req.headers.authorization }); return res.setHeader('content-type', 'application/json').end(JSON.stringify({ text: heard.say })); }
     if (req.method === 'GET') return res.setHeader('content-type', 'application/json').end(JSON.stringify({ object: 'list', data: [{ id: 'test-coder', object: 'model', pricing: { prompt: '0.000001', completion: '0.000002' } }, { id: 'text-embedding-x', object: 'model' }] }));
     const q = JSON.parse(body); seen.push(q);
     const turn = turns.shift() || { text: 'Готово.' };
+    if (turn.status) return res.writeHead(turn.status, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message: turn.error || 'плохой запрос' } }));
     res.setHeader('content-type', 'text/event-stream');
     if (turn.hang) { res.write(': ping\n\n'); return; }
     if (req.url.includes('/messages')) return anthropic(res, turn);
@@ -23,7 +25,7 @@ export async function mockModels(turns) {
     res.end('data: [DONE]\n\n');
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  return { url: `http://127.0.0.1:${srv.address().port}`, seen, turns, close: () => { srv.closeAllConnections(); srv.close(); } };
+  return { url: `http://127.0.0.1:${srv.address().port}`, seen, heard, turns, close: () => { srv.closeAllConnections(); srv.close(); } };
 }
 function anthropic(res, t) {
   const ev = (type, d = {}) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...d })}\n\n`);

@@ -24,7 +24,11 @@ export function checkRich(m, draft) {
 export async function mockTelegram(token) {
   const queue = [], log = [], bad = [], chat = new Map(); let id = 100, update = 5000, wake = null, fail = null;
   const user = { id: 777, is_bot: false, first_name: 'Анна' }, room = { id: 777, type: 'private' }, rooms = new Set([777]);
+  const store = new Map(); // присланные файлы: file_id → байты
   const methods = {
+    getFile: (p) => { assert.ok(store.has(p.file_id)); return { file_id: p.file_id, file_path: `files/${p.file_id}` }; },
+    sendPhoto: (p) => { assert.ok(p.photo.size > 0 && p.photo.size < 1e7); return put(p); },
+    deleteMessage: (p) => { assert.ok(chat.delete(p.message_id)); return true; },
     getMe: () => ({ id: 42, is_bot: true, first_name: 'Verf', username: 'verf_test_bot' }),
     getMyDescription: () => ({ description: '' }), getUserProfilePhotos: () => ({ total_count: 0, photos: [] }),
     setMyDescription: () => true, setMyCommands: (p) => { for (const c of p.commands) assert.match(c.command, /^[a-z0-9_]{1,32}$/); return true; }, setMyProfilePhoto: (p) => { assert.equal(p.photo.type, 'static'); return true; }, sendChatAction: () => true,
@@ -37,17 +41,18 @@ export async function mockTelegram(token) {
     sendMessage: (p) => { assert.ok(p.text.length <= 4096); return put(p); },
     sendRichMessage: (p) => { checkRich(p.rich_message); return put(p); },
     sendRichMessageDraft: (p) => { assert.ok(p.draft_id); checkRich(p.rich_message, true); return true; },
-    sendDocument: (p) => put(p),
+    sendDocument: (p) => { assert.ok(p.document.size > 0, 'пустой файл'); return put(p); },
     editMessageText: (p) => { assert.ok(chat.has(p.message_id)); if (p.rich_message) checkRich(p.rich_message); chat.set(p.message_id, { ...p }); return { message_id: p.message_id }; },
   };
   const put = (p) => { chat.set(++id, p); return { message_id: id, date: 0, chat: { id: p.chat_id, type: 'private' } }; };
   const srv = http.createServer(async (req, res) => {
     const m = new RegExp(`^/bot${token}/(\\w+)$`).exec(req.url), chunksIn = []; for await (const c of req) chunksIn.push(c);
     const send = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(body)); };
+    const get = new RegExp(`^/file/bot${token}/files/(\\w+)$`).exec(req.url); if (get) return res.end(store.get(get[1]));
     if (!m) return send(401, { ok: false, error_code: 401, description: 'Unauthorized' });
     let p; const raw = Buffer.concat(chunksIn);
     if ((req.headers['content-type'] || '').includes('multipart')) {
-      p = {}; for (const [k, v] of await new Response(raw, { headers: { 'content-type': req.headers['content-type'] } }).formData()) p[k] = typeof v === 'string' ? (/^[[{\d]|^(true|false)$/.test(v) ? JSON.parse(v) : v) : { name: v.name, size: v.size, text: v.size < 1e6 && /\.(diff|sh|json|js|md)$/.test(v.name) ? await v.text() : '' };
+      p = {}; for (const [k, v] of await new Response(raw, { headers: { 'content-type': req.headers['content-type'] } }).formData()) p[k] = typeof v === 'string' ? (/^[[{\d]|^(true|false)$/.test(v) ? JSON.parse(v) : v) : { name: v.name, size: v.size, text: v.size < 1e6 && /\.(diff|sh|json|js|md|txt)$/.test(v.name) ? await v.text() : '' };
     } else p = raw.length ? JSON.parse(raw) : {};
     if (m[1] !== 'getUpdates') log.push([m[1], p]);
     if (fail && m[1] !== 'getUpdates') { const f = fail(m[1], p); if (f) return send(f.error_code, { ok: false, ...f }); }
@@ -65,13 +70,18 @@ export async function mockTelegram(token) {
   const as = (who) => {
     const place = { id: who.id, type: 'private' }, mine = () => [...chat.entries()].filter(([, m]) => m.chat_id === who.id); rooms.add(who.id);
     return {
-      all: () => mine().map(([, m]) => m), text: (text) => push({ message: { message_id: ++id, from: who, chat: place, date: now(), text } }),
+      all: () => mine().map(([, m]) => m), send: (kind, data, more) => attach(who, place, kind, data, more), text: (text) => push({ message: { message_id: ++id, from: who, chat: place, date: now(), text } }),
       find: (re) => mine().findLast(([, m]) => re.test(m.rich_message?.html || m.text || '')),
       press(re) { for (const [message_id, m] of mine().reverse()) for (const b of (m.reply_markup?.inline_keyboard || []).flat()) if (re.test(b.text)) { push({ callback_query: { id: String(++id), from: who, message: { message_id, chat: place }, data: b.callback_data } }); return b; } throw new Error(`Нет кнопки ${re}`); },
     };
   };
+  let files = 0;
+  const attach = (from, place, kind, data, { file_name, mime_type, duration, ...more } = {}) => {
+    const file_id = `f${++files}`, f = { file_id, file_unique_id: file_id, file_size: data.length, file_name, mime_type, duration }; store.set(file_id, data);
+    push({ message: { message_id: ++id, from, chat: place, date: now(), [kind]: kind === 'photo' ? [{ ...f, file_id: 'small', width: 90, height: 90 }, { ...f, width: 900, height: 900 }] : f, ...more } }); return id;
+  };
   return {
-    as,
+    as, send: (kind, data, more) => attach(user, room, kind, data, more),
     url: `http://127.0.0.1:${srv.address().port}`, log, bad, chat, push, user,
     fail: (fn) => { fail = fn; },
     text: (text, more) => push({ message: { message_id: ++id, from: user, chat: room, date: now(), text, ...more } }),

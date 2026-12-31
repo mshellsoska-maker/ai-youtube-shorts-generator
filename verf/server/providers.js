@@ -2,6 +2,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import { config } from './store.js';
+import { bytesOf } from './files.js';
 
 export const PROVIDERS = [
   { id: 'anthropic', name: 'Anthropic', env: 'ANTHROPIC_API_KEY', page: 'https://platform.claude.com/settings/keys' },
@@ -14,7 +15,7 @@ export const PROVIDERS = [
   { id: 'custom', name: 'Свой сервер', url: '', noKey: true, editable: true },
 ];
 const provider = (id) => { const p = PROVIDERS.find((x) => x.id === id); if (!p) throw new Error('Неизвестный сервис моделей'); return p; };
-const urlOf = (p) => (p.editable && config.urls[p.id]) || p.url;
+const urlOf = (p) => (p.editable && config.urls[p.id]) || process.env[`VERF_${p.id.toUpperCase()}_URL`] || p.url;
 const keyOf = (p) => config.keys[p.id] || (p.env && process.env[p.env]) || '';
 export const providerState = () => PROVIDERS.map((p) => ({ ...p, url: urlOf(p), hasKey: !!keyOf(p), ready: p.noKey ? !!urlOf(p) : !!keyOf(p) }));
 
@@ -71,9 +72,18 @@ const ROUGH = { input: 3, cached: 0.3, output: 15 };
 export async function complete({ provider: id, model, effort, system, tools, messages, signal, emit }) {
   if (!model) throw new Error('Выберите модель');
   const known = prices(id, model);
-  const r = id === 'anthropic'
-    ? await viaAnthropic({ id, model, effort, system, tools, messages, signal, emit })
-    : await viaChat({ id, model, effort, system, tools, messages, signal, emit });
+  const via = id === 'anthropic' ? viaAnthropic : viaChat, by = `${id}/${model}`, off = new Set(); let r;
+  for (;;) {
+    try { r = await via({ id, model, effort, system, tools, messages, signal, emit, off }); break; }
+    catch (e) {
+      // Модель не открыла картинку или PDF. Повторяем без них, иначе сессия сломалась бы навсегда: сначала без новых, потом без всех.
+      const seen = (list) => list.flatMap((m) => (Array.isArray(m.content) ? m.content.filter((b) => b.type === 'x_file' && !off.has(b) && !b.off?.includes(by)) : []));
+      const fresh = seen(messages.slice(messages.findLastIndex((m) => m.role === 'assistant') + 1)), hide = fresh.length ? fresh : seen(messages);
+      if (![400, 404, 413, 415, 422].includes(e.status) || !hide.length) throw e;
+      hide.forEach((b) => off.add(b));
+    }
+  }
+  if (off.size) { for (const b of off) (b.off ??= []).push(by); r.note = [r.note, `Модель не открыла вложение: ${[...off].map((b) => b.name).join(', ')}. Для картинок и PDF выберите модель, которая их понимает.`].filter(Boolean).join(' '); }
   await known;
   const price = catalog.get(`${id}/${model}`)?.price || (id === 'anthropic' ? priceOf(r.model) : undefined);
   const k = price && /^claude-haiku-5-5/.test(r.model || model) && r.usage.input + r.usage.cached + r.usage.write > 100_000 ? 5 : 1;
@@ -82,15 +92,44 @@ export async function complete({ provider: id, model, effort, system, tools, mes
   return r;
 }
 
+// Вложение в виде, который понимает сервис. Скрытое или удалённое заменяется строкой.
+function media(b, by, off, form) {
+  if (off.has(b) || b.off?.includes(by)) return { type: 'text', text: `[${b.name}: this model cannot open the attachment]` };
+  let data; try { data = bytesOf(b).toString('base64'); } catch { return { type: 'text', text: `[${b.name}: the attachment is no longer available]` }; }
+  return form(b, data);
+}
+const forAnthropic = (b, data) => ({ type: b.kind === 'pdf' ? 'document' : 'image', source: { type: 'base64', media_type: b.mime, data } });
+const forChat = (b, data) => (b.kind === 'pdf' ? { type: 'file', file: { filename: b.name, file_data: `data:${b.mime};base64,${data}` } } : { type: 'image_url', image_url: { url: `data:${b.mime};base64,${data}` } });
+
+// Речь → текст. Подходит первый сервис, для которого есть ключ.
+const SPEECH = { openai: 'gpt-transcribe', openrouter: 'openai/gpt-transcribe', google: 'gemini-flash-latest' };
+export const canHear = () => Object.keys(SPEECH).some((x) => keyOf(provider(x)));
+export async function transcribe({ data, name, mime }, signal = AbortSignal.timeout(120_000)) {
+  const id = Object.keys(SPEECH).find((x) => keyOf(provider(x)));
+  if (!id) throw new Error('Чтобы бот понимал голос, нужен ключ OpenAI, OpenRouter или Google Gemini. Добавьте его на компьютере: Verf, раздел «Модели».');
+  let text;
+  if (id === 'google') {
+    const res = await fetch(`${urlOf(provider(id)).replace(/openai\/?$/, '')}models/${SPEECH[id]}:generateContent`, {
+      method: 'POST', signal, headers: { 'content-type': 'application/json', 'x-goog-api-key': keyOf(provider(id)) },
+      body: JSON.stringify({ contents: [{ parts: [{ text: 'Transcribe the speech word for word in its original language. Reply with the transcript only.' }, { inline_data: { mime_type: mime, data: Buffer.from(data).toString('base64') } }] }] }),
+    });
+    const r = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`Не получилось распознать речь: ${r.error?.message || res.status}`);
+    text = (r.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
+  } else text = (await client(id).audio.transcriptions.create({ file: new File([data], name, { type: mime }), model: SPEECH[id], response_format: 'json' }, { signal })).text;
+  if (!text?.trim()) throw new Error('В записи не слышно слов.');
+  return { text: text.trim(), known: id !== 'google' };
+}
+
 const ADAPTIVE = /^claude-((fable|mythos|haiku|sonnet|opus)-5|opus-4-[678]|sonnet-4-6)/;
 const FALLBACK = /^claude-(fable-5-[12]|opus-5|sonnet-5-[56])/;
-async function viaAnthropic({ id, model, effort, system, tools, messages, signal, emit }) {
-  const c = client(id);
+async function viaAnthropic({ id, model, effort, system, tools, messages, signal, emit, off }) {
+  const c = client(id), shown = (b) => (b.type === 'x_file' ? media(b, `${id}/${model}`, off, forAnthropic) : b);
   const params = {
     model, system, max_tokens: catalog.get(`${id}/${model}`)?.maxOutput || (ADAPTIVE.test(model) ? 128_000 : 32_000),
     cache_control: { type: 'ephemeral' },
     tools: tools.map((t) => ({ ...t, eager_input_streaming: true })),
-    messages: messages.map(({ role, content }) => ({ role, content: typeof content === 'string' ? content : content.filter((b) => !b.type.startsWith('x_')).map(({ _extra, ...b }) => b) }))
+    messages: messages.map(({ role, content }) => ({ role, content: typeof content === 'string' ? content : content.map(shown).filter((b) => !b.type.startsWith('x_')).map(({ _extra, ...b }) => b) }))
       .filter((m) => m.content.length),
   };
   if (ADAPTIVE.test(model)) params.thinking = { type: 'adaptive', display: 'summarized' };
@@ -119,14 +158,15 @@ async function viaAnthropic({ id, model, effort, system, tools, messages, signal
   }
 }
 
-export function toChat(system, messages, id) {
+export function toChat(system, messages, id, shown = (b) => b) {
   const out = [{ role: 'system', content: system }];
   for (const m of messages) {
     if (typeof m.content === 'string') { out.push({ role: m.role, content: m.content }); continue; }
     if (m.role === 'user') {
       for (const b of m.content) if (b.type === 'tool_result') out.push({ role: 'tool', tool_call_id: b.tool_use_id, content: b.content });
       const text = m.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
-      if (text) out.push({ role: 'user', content: text });
+      const seen = m.content.filter((b) => b.type === 'x_file').map(shown);
+      if (seen.length) out.push({ role: 'user', content: [...seen, { type: 'text', text }] }); else if (text) out.push({ role: 'user', content: text });
       continue;
     }
     const text = m.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
@@ -143,10 +183,10 @@ export function toChat(system, messages, id) {
   return out;
 }
 
-async function viaChat({ id, model, effort, system, tools, messages, signal, emit }) {
+async function viaChat({ id, model, effort, system, tools, messages, signal, emit, off }) {
   const stream = await client(id).chat.completions.create({
-    model, stream: true, stream_options: { include_usage: true }, messages: toChat(system, messages, id),
-    tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.input_schema } })),
+    model, stream: true, stream_options: { include_usage: true }, messages: toChat(system, messages, id, (b) => media(b, `${id}/${model}`, off, forChat)),
+    ...(tools.length && { tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.input_schema } })) }),
     ...(effort && { reasoning_effort: effort }),
   }, { signal });
   let text = '', think = '', finish = '', usage = {};

@@ -77,7 +77,7 @@ export const chunks = (s) => slices(s, 4000);
 
 const num = (a, b) => [a > 0 && `+${a}`, b > 0 && `−${b}`].filter(Boolean).join(' ');
 const dir = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
-const VERB = { list_dir: 'Папка', read_file: 'Чтение', search: 'Поиск', edit_file: 'Правка', write_file: 'Запись', run_command: 'Команда' };
+export const VERB = { list_dir: 'Папка', read_file: 'Чтение', search: 'Поиск', edit_file: 'Правка', write_file: 'Запись', run_command: 'Команда', save_attachment: 'Вложение', send_file: 'Отправка' };
 const short = (s, n = 60) => { const l = clean(s).split('\n')[0]; return l.length > n ? `${l.slice(0, n - 1)}…` : l; };
 const END = /\n?\((exit code (-?\d+|null)|stopped[^()]*)\)\s*$/;
 const result = (i) => { const m = i.name === 'run_command' && END.exec(i.output || ''); return { text: m ? i.output.slice(0, m.index) : i.output || '', code: m?.[2] }; };
@@ -100,7 +100,8 @@ export function card(i) {
     const where = dir(a.path);
     head = `<h4>${esc(base(a.path))}</h4><p>${edit ? 'Правка' : 'Новый текст файла'}${where ? ` в <code>${esc(where)}</code>` : ''}, ${num(...size) || 'пусто'}</p>`;
     [body, lang] = edit ? [[...lines(a.old_text).map((l) => `- ${l}`), ...lines(a.new_text).map((l) => `+ ${l}`)].join('\n'), 'diff'] : [a.content, ext];
-  } else if (cmd) { head = '<h4>Выполнить команду</h4>'; [body, lang] = [a.command, 'bash']; }
+  } else if (i.name === 'save_attachment') { head = '<h4>Сохранить вложение в проект</h4>'; [body, lang] = [`${a.name} → ${a.path}`, '']; }
+  else if (cmd) { head = '<h4>Выполнить команду</h4>'; [body, lang] = [a.command, 'bash']; }
   else { head = `<h4>${esc(i.name.replace(/^mcp__/, '').replace('__', ': '))}</h4><p>Действие плагина</p>`; [body, lang] = [JSON.stringify(a, null, 2), 'json']; }
   const long = esc(body).length > 12_000, r = result(i);
   let html = head + code(long ? slices(clean(body), 6000)[0] : body, lang) + (long ? '<p>Это только начало. Полный текст в файле выше.</p>' : '');

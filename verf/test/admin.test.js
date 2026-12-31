@@ -23,6 +23,14 @@ test('лимит учитывает примерный расход, а дни �
   assert.equal(v.days.at(-1).day, store.dayKey()); assert.equal(v.days.at(-1).cost, 1.6); assert.equal(new Set(v.days.map((d) => d.day)).size, 30);
 });
 
+test('речь через Gemini: адрес, ключ и ответ без рассуждений', async () => {
+  const http = await import('node:http'), { transcribe } = await import('../server/providers.js'); let got;
+  const srv = http.createServer(async (q, r) => { let b = ''; for await (const c of q) b += c; got = { url: q.url, key: q.headers['x-goog-api-key'], ...JSON.parse(b).contents[0].parts[1].inline_data }; r.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'думаю', thought: true }, { text: ' Привет \n' }] } }] })); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r)); process.env.VERF_GOOGLE_URL = `http://127.0.0.1:${srv.address().port}/v1beta/openai/`; process.env.OPENAI_API_KEY = process.env.OPENROUTER_API_KEY = ''; store.config.keys.google = 'g';
+  assert.deepEqual(await transcribe({ data: new Uint8Array([1, 2]), name: 'voice.ogg', mime: 'audio/ogg' }), { text: 'Привет', known: false }); srv.close(); delete store.config.keys.google;
+  assert.deepEqual(got, { url: '/v1beta/models/gemini-flash-latest:generateContent', key: 'g', mime_type: 'audio/ogg', data: 'AQI=' });
+});
+
 test('запись в .git не считается простой правкой', () => {
   for (const p of ['.git/config', 'a/../.git/hooks/x', '.GIT\\config', 'sub/.git', '.git./config']) assert.equal(needsApproval('write_file', 'edits', { path: p }), true, p);
   for (const p of ['.gitignore', '.github/x.yml', 'src/git/a.js']) assert.equal(needsApproval('edit_file', 'edits', { path: p }), false, p);

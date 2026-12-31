@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 
-const DIR = process.env.VERF_HOME || path.join(os.homedir(), '.verf');
+export const DIR = process.env.VERF_HOME || path.join(os.homedir(), '.verf');
 const SESSIONS = path.join(DIR, 'sessions');
 fs.mkdirSync(SESSIONS, { recursive: true, mode: 0o700 });
 

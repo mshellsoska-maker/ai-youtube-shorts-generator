@@ -54,8 +54,22 @@
     return [`diff --git a/${f} b/${f}`, `@@ -${from + 1} +${from + 1} @@`, ...a.slice(from, i).map(ctx), ...a.slice(i, a.length - j).map((x) => '-' + x), ...b.slice(i, b.length - j).map((x) => '+' + x), ...a.slice(a.length - j).slice(0, 3).map(ctx)].join('\n');
   };
 
+  // Git, отмена правок и команды для бота: всё происходит только на этой странице.
+  let branch = 'main', branches = ['main', 'checkout-form'], ahead = 0; const undos = new Map(), shells = new Map();
+  const commits = [['c81f0d2', 'Добавить тесты цены', 20], ['5be7a90', 'Скидка в корзине', 45], ['11d3c4e', 'Первая версия корзины', 90]].map(([hash, title, h]) => ({ hash, by: 'Анна', time: now - h * hour, title, diff: 'diff --git a/src/cart.js b/src/cart.js\n@@ -5,2 +5,3 @@\n   items = [];\n+  discount = 0;\n' }));
+  const gitDo = ({ action, name, hash, message }) => {
+    if (action === 'info') return { repo: true, branch, files: status(), ahead, behind: 0, upstream: true, remote: true, secrets: [] };
+    if (action === 'commit') { const c = { hash: Math.random().toString(16).slice(2, 9).padEnd(7, '0'), by: 'Анна', time: Date.now(), title: message.split('\n')[0], diff: status().map((f) => diffOf(f.path)).join('\n') }; commits.unshift(c); Object.assign(original, files); ahead++; send({ type: 'changed' }); return c; }
+    if (action === 'push') { ahead = 0; return null; }
+    if (action === 'pull') return { text: 'Already up to date.' };
+    if (action === 'branches') return branches.map((b) => ({ name: b, on: b === branch }));
+    if (action === 'switch' || action === 'create') { name = name.trim().replace(/\s+/g, '-'); if (action === 'create') { if (branches.includes(name)) no('Такая ветка уже есть'); branches.push(name); } branch = name; return { branch }; }
+    if (action === 'log') return commits.map(({ diff: _, ...c }) => c);
+    return { diff: commits.find((c) => c.hash === hash).diff };
+  };
+
   // Сценарий ответа: думает, читает, предлагает правку, запускает тесты.
-  async function play(s) {
+  async function play(s, planned) {
     const mark = (p) => { Object.assign(s, p); send({ type: 'state', session: s.id, running: s.running, waiting: s.waiting, title: s.title, usage: s.usage }); };
     const alive = async (ms) => { await wait(ms); if (stops.has(s.id) || !sessions.includes(s)) throw 0; };
     const add = (item) => { item = { id: id(), ...item }; s.log.push(item); send({ type: 'item', session: s.id, item: { ...item } }); return item; };
@@ -77,12 +91,16 @@
     try {
       await alive(900);
       const fixed = files['src/price.js'].includes('Math.max');
+      if (planned && !fixed) {
+        await act('read_file', { path: 'src/price.js' }, () => files['src/price.js']); await act('read_file', { path: 'test/price.test.js' }, () => files['test/price.test.js']);
+        return await say('text', 'Причина в `src/price.js`: скидка вычитается без нижней границы. План:\n\n1. Ограничить итог нулём в функции `total`\n2. Запустить тесты\n\nФайлы пока не менял.');
+      }
       if (s.turns++ || fixed) { await say('text', 'Это демо, и настоящей модели здесь нет, поэтому ответ заготовлен. Обновите страницу, чтобы пройти сценарий заново.'); return; }
       await say('thinking', 'Проверю, как считается итог заказа и что будет, если скидка больше суммы.');
       await say('text', 'Посмотрю, как считается итог заказа.');
       await act('read_file', { path: 'src/price.js' }, () => files['src/price.js']);
       await say('text', 'Нашёл: скидка вычитается без нижней границы. Если она больше суммы товаров, итог уходит в минус. Исправляю.');
-      if (!await act('edit_file', { path: 'src/price.js', old_text: '  return sum - discount;', new_text: '  return Math.max(0, sum - discount);' }, () => { files['src/price.js'] = files['src/price.js'].replace('return sum - discount;', 'return Math.max(0, sum - discount);'); return ''; })) return await say('text', 'Хорошо, файл не трогаю. Как лучше поступить: запретить такую скидку в корзине или показывать предупреждение?');
+      if (!await act('edit_file', { path: 'src/price.js', old_text: '  return sum - discount;', new_text: '  return Math.max(0, sum - discount);' }, () => { undos.set(s.id, { task: id(), title: s.title, files: { 'src/price.js': files['src/price.js'] } }); files['src/price.js'] = files['src/price.js'].replace('return sum - discount;', 'return Math.max(0, sum - discount);'); return ''; })) return await say('text', 'Хорошо, файл не трогаю. Как лучше поступить: запретить такую скидку в корзине или показывать предупреждение?');
       if (!await act('run_command', { command: 'npm test' }, () => '# pass 2\n# fail 0\n(exit code 0)')) return await say('text', 'Правка в `src/price.js` внесена, тесты я не запускал.');
       await say('text', 'Готово. Итог заказа больше **не опускается ниже нуля**, оба теста проходят.\n\n```js\ntotal([{ price: 100, count: 1 }], 150); // 0\n```\n\nТеста на слишком большую скидку пока нет. Добавить?');
     } catch (e) { if (e) throw e; if (sessions.includes(s)) add({ kind: 'note', text: 'Остановлено' }); }
@@ -109,16 +127,30 @@
     'fs.list'({ path }) { const pre = path === '.' ? '' : path + '/', m = new Map(); for (const f of Object.keys(files)) if (f.startsWith(pre)) { const r = f.slice(pre.length).split('/'); m.set(r[0], r.length > 1); } return [...m].map(([name, dir]) => ({ name, dir })); },
     'fs.read': ({ path }) => files[path] ?? no('Файл не найден'),
     'fs.write'({ path, text }) { files[path] = text; setTimeout(() => send({ type: 'changed' })); },
-    git: () => ({ repo: true, branch: 'main', files: status(), diff: status().map((f) => diffOf(f.path)).join('\n') }),
+    'fs.bytes': ({ path }) => files[path] ?? no('Файл не найден'), 'fs.find': ({ q }) => Object.keys(files).filter((f) => f.toLowerCase().includes(q.toLowerCase())),
+    'fs.search': ({ q }) => Object.entries(files).flatMap(([f, t]) => t.split('\n').map((l, i) => l.toLowerCase().includes(q.toLowerCase()) && `${f}:${i + 1}:${l}`).filter(Boolean)).join('\n'),
+    'file.add': ({ name, size, kind }) => ({ id: id(), name, size, kind }), 'file.save'({ path, force }) { if (files[path] !== undefined && !force) throw Object.assign(new Error('Такой файл уже есть'), { code: 'exists' }); files[path] = 'Файл из чата\n'; },
+    'voice.text': () => 'Итог заказа уходит в минус, если скидка больше суммы. Исправь и проверь тестами.',
+    async 'shell.run'({ command, run }) {
+      const t = Date.now(), slow = /^sleep|build/.test(command), why = await Promise.race([wait(slow ? 9000 : 900).then(() => ''), new Promise((r) => shells.set(run, () => r('aborted')))]), output = why || slow ? '' : shell(command).replace(/\x1b\[\d+m/g, '');
+      return { code: 0, output, why, ms: Date.now() - t };
+    },
+    'shell.stop': ({ run }) => shells.get(run)?.(), 'git.do': gitDo,
+    async 'git.message'() { await wait(900); return files['src/price.js'].includes('Math.max') && !original['src/price.js'].includes('Math.max') ? 'Не опускать итог заказа ниже нуля\n\nСкидка больше суммы товаров давала отрицательный итог.' : 'Обновить файлы проекта'; },
+    'undo.get'({ id: i }) { const u = undos.get(i); return u ? { task: u.task, title: u.title, files: Object.keys(u.files).map((path) => ({ path })) } : null; },
+    'undo.run'({ id: i }) { const u = undos.get(i); Object.assign(files, u.files); undos.delete(i); send({ type: 'changed' }); return Object.keys(u.files); },
+    machine: () => ({ name: 'anna-pc', up: 52 * hour, own: 7.4 * hour, memory: [6.2 * 2 ** 30, 16 * 2 ** 30], disk: [214 * 2 ** 30, 512 * 2 ** 30] }),
+    'task.run'({ id: i }) { const t = schedule.find((x) => x.id === i), s = mk(t.name, 0, [], { ...t, id: id(), scheduled: true, updated: Date.now(), usage: { input: 0, output: 0, cached: 0, cost: 0 }, turns: 1, running: true }); sessions.push(s); play(s); },
+    git: () => ({ repo: true, branch, files: status(), diff: status().map((f) => diffOf(f.path)).join('\n') }),
     'session.create'(p) { const s = mk('Новая сессия', 0, [], { ...p, updated: Date.now(), usage: { input: 0, output: 0, cached: 0, cost: 0 }, turns: 0 }); sessions.push(s); return s; },
     'session.get': ({ id: i }) => get(i),
     'session.update'({ id: i, ...p }) { Object.assign(get(i), p); },
     'session.delete'({ id: i }) { get(i); sessions = sessions.filter((s) => s.id !== i); send({ type: 'sessions', list: list() }); },
     'session.search': ({ q }) => sessions.filter((s) => (s.title + s.log.map((x) => x.text || '').join(' ')).toLowerCase().includes(q.toLowerCase())).map((s) => s.id),
-    'chat.send'({ id: i, text }) {
-      const s = get(i); if (!s.log.length) s.title = text.split('\n')[0].slice(0, 60);
+    'chat.send'({ id: i, text, plan }) {
+      const s = get(i); if (!s.log.length) s.title = text.split('\n')[0].replace(/^(.{59}).{2,}$/u, '$1…');
       s.turns ??= 1; s.updated = Date.now(); s.running = true; send({ type: 'sessions', list: list() });
-      const item = { id: id(), kind: 'user', text }; s.log.push(item); send({ type: 'item', session: i, item: { ...item } }); play(s);
+      const item = { id: id(), kind: 'user', text }; s.log.push(item); send({ type: 'item', session: i, item: { ...item } }); play(s, plan);
     },
     'chat.stop'({ id: i }) { stops.add(i); for (const [k, a] of answers) if (a.s.id === i) { answers.delete(k); a.r(false); } const s = get(i); if (s === seeded) finish(false); },
     'chat.answer'({ call, ok }) { const a = answers.get(call); if (a) { answers.delete(call); a.r(ok); } else if (seeded.log.some((x) => x.id === call)) finish(ok); },
@@ -156,7 +188,7 @@
     async send(raw) {
       const m = JSON.parse(raw); let r;
       await wait(30);
-      try { r = { result: structuredClone(rpc[m.method](m.params || {})) ?? null }; } catch (e) { r = { error: { message: e.message } }; }
+      try { r = { result: structuredClone(await rpc[m.method](m.params || {})) ?? null }; } catch (e) { r = { error: { message: e.message, code: e.code } }; }
       this.onmessage({ data: JSON.stringify({ id: m.id, ...r }) });
     }
   };

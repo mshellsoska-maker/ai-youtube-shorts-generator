@@ -29,6 +29,11 @@ export function createAdmin({ tg, save, sessions, stats, dayKey, rpc, stop, last
   function guestRpc(id) {
     const open = (p, spec) => p.projects.find((x) => same(x, spec));
     const own = (sid) => { const s = sessions.get(sid); if (s.by !== id || !open(person(id), s.workspace)) throw new Error('Сессия не найдена'); return s; };
+    const ready = () => {
+      const p = person(id);
+      if (tg().paused) throw new Error('Владелец поставил доступ гостей на паузу. Попробуйте позже.');
+      if (over(p)) throw new Error(`Дневной лимит $${p.limit} исчерпан. Продолжить можно завтра.`);
+    };
     const project = (spec) => { const p = open(person(id), spec); if (!p) throw new Error('Этот проект вам не открыт'); return p; };
     const can = {
       async state() {
@@ -38,18 +43,22 @@ export function createAdmin({ tg, save, sessions, stats, dayKey, rpc, stop, last
       },
       'project.open': ({ spec }) => ({ spec: project(spec) }),
       git: ({ spec }) => rpc('git', { spec: project(spec) }),
+      ...Object.fromEntries(['fs.list', 'fs.read', 'fs.bytes'].map((m) => [m, ({ spec, path }) => rpc(m, { spec: project(spec), path })])),
+      ...Object.fromEntries(['fs.find', 'fs.search'].map((m) => [m, ({ spec, q }) => rpc(m, { spec: project(spec), q })])),
+      'file.add': ({ name, data }) => rpc('file.add', { name, data, who: String(id) }),
+      'voice.text'({ data, name, mime, seconds }) { ready(); return rpc('voice.text', { data, name, mime, seconds, who: String(id) }); },
+      'session.search': async ({ q }) => (await rpc('session.search', { q })).filter((s) => sessions.get(s).by === id),
+      'session.update': ({ id: s, title }) => { own(s); return rpc('session.update', { id: s, title }); },
       async 'session.create'({ workspace }) {
         const { provider, model, effort } = last() || {};
-        return rpc('session.create', { workspace: project(workspace), provider, model, effort, mode: person(id).mode, by: id });
+        return rpc('session.create', { workspace: project(workspace), provider, model, effort, mode: person(id).mode, by: id, chat: true });
       },
       'session.get': ({ id: s }) => { own(s); return rpc('session.get', { id: s }); },
       'chat.stop': ({ id: s }) => { own(s); return rpc('chat.stop', { id: s }); },
-      'chat.send'({ id: sid, text }) {
-        const p = person(id), s = own(sid);
-        if (tg().paused) throw new Error('Владелец поставил доступ гостей на паузу. Попробуйте позже.');
-        if (over(p)) throw new Error(`Дневной лимит $${p.limit} исчерпан. Продолжить можно завтра.`);
+      'chat.send'({ id: sid, text, files, plan }) {
+        const p = person(id), s = own(sid); ready();
         s.mode = p.mode; // владелец мог открыть сессию у себя и дать ей больше прав
-        p.seen = Date.now(); save(); return rpc('chat.send', { id: sid, text, who: String(id) });
+        p.seen = Date.now(); save(); return rpc('chat.send', { id: sid, text, files, plan, who: String(id) });
       },
     };
     return async (method, params = {}) => {
