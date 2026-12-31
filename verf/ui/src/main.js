@@ -35,7 +35,7 @@ function connect() {
   sock.onopen = () => { opened = true; guard(boot)(); };
   sock.onclose = () => {
     for (const c of calls.values()) c.reject(new Error('Связь с Verf потеряна'));
-    calls.clear(); term = null; $('p-term').replaceChildren();
+    calls.clear(); term = null; $('term-box').replaceChildren();
     if (opened) setTimeout(connect, 1500);
     else $('log').replaceChildren(h('.hero', {}, h('h2', {}, 'Нет доступа'), h('p', {}, 'Откройте полный адрес, который Verf напечатал при запуске: в нём есть одноразовый ключ.')));
   };
@@ -56,6 +56,9 @@ const st = { providers: [], recent: [], plugins: [], schedule: [], sessions: [],
 const EFFORT = [['', 'Обычно'], ['low', 'Быстро'], ['medium', 'Средне'], ['high', 'Глубоко'], ['xhigh', 'Очень глубоко'], ['max', 'Максимум']];
 const MODES = [['ask', 'Спрашивать обо всём'], ['edits', 'Правки без вопросов'], ['auto', 'Полный доступ']];
 const base = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
+const touch = matchMedia('(pointer: coarse)').matches, narrow = () => innerWidth <= 720;
+const modelName = (id) => id.split('/').pop().replace(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/, (_, n, a, b) => `Claude ${n[0].toUpperCase()}${n.slice(1)} ${a}${b ? '.' + b : ''}`);
+const SHORT = { ask: 'Спрашивает', edits: 'Правит сам', auto: 'Полный доступ' };
 const where = (w) => (w.type === 'ssh' ? `${base(w.path)} на ${w.host}` : base(w.path));
 
 async function boot() {
@@ -70,7 +73,7 @@ function draw() { drawSessions(); drawBar(); drawLog(); drawPanel(); }
 function onEvent(e) {
   if (e.type === 'sessions') { st.sessions = e.list; return drawSessions(); }
   if (e.type === 'term') return term?.id === e.id && term.x.write(e.data);
-  if (e.type === 'term-exit') { if (term?.id === e.id) { term = null; $('p-term').replaceChildren(h('.empty', {}, h('button.btn', { onclick: guard(openTerm) }, 'Открыть терминал заново'))); } return; }
+  if (e.type === 'term-exit') { if (term?.id === e.id) { term = null; $('term-box').replaceChildren(h('.empty', {}, h('button.btn', { onclick: guard(openTerm) }, 'Открыть терминал заново'))); } return; }
   if (e.type === 'changed') return changed();
   const c = st.cur;
   if (e.type === 'state') { const s = st.sessions.find((x) => x.id === e.session); if (s) { s.running = e.running; s.waiting = !!e.waiting; s.title = e.title; drawSessions(); } }
@@ -102,14 +105,14 @@ async function openSession(id) {
   const s = await rpc('session.get', { id });
   $('side').className = '';
   await openProject(s.workspace);
-  st.cur = s; st.busy = ''; draw(); $('log').scrollTop = 1e9;
+  st.cur = s; st.busy = ''; if (narrow()) tab = ''; draw(); $('log').scrollTop = 1e9;
 }
 async function removeSession(s) {
   if (!await confirmBox('Удалить сессию?', `«${s.title}» и вся переписка будут удалены. Файлы проекта останутся.`, 'Удалить')) return;
   await rpc('session.delete', { id: s.id });
   if (st.cur?.id === s.id) { st.cur = null; draw(); }
 }
-function newSession() { st.cur = null; st.busy = ''; $('side').className = ''; draw(); $('input').focus(); }
+function newSession() { st.cur = null; st.busy = ''; $('side').className = ''; if (narrow()) tab = ''; draw(); if (!touch) $('input').focus(); }
 
 /* Чат */
 const near = () => { const l = $('log'); return l.scrollHeight - l.scrollTop - l.clientHeight < 80; };
@@ -183,7 +186,9 @@ function drawBar() {
   $('title').textContent = st.cur?.title || 'Новая сессия';
   $('project').replaceChildren(...label(st.spec?.type === 'ssh' ? 'server' : 'folder', st.spec ? where(st.spec) : 'Открыть проект'));
   $('project').title = st.spec?.path || ''; $('project').disabled = !!st.cur;
-  $('model').replaceChildren(...label('chip', c.model ? c.model.split('/').pop() : 'Выбрать модель')); $('model').title = c.model || '';
+  $('model').replaceChildren(...label('chip', c.model ? modelName(c.model) : 'Выбрать модель')); $('model').title = c.model || '';
+  $('sub').textContent = st.spec ? where(st.spec) : 'Открыть проект'; $('sub').disabled = !!st.cur;
+  $('opts').replaceChildren(...label('tune', SHORT[c.mode])); $('opts').className = c.mode;
   $('mode').value = c.mode; $('mode').className = c.mode; $('effort').value = c.effort || '';
   $('send').innerHTML = icon(st.cur?.running ? 'stop' : 'up'); $('send').setAttribute('aria-label', st.cur?.running ? 'Остановить' : 'Отправить');
   sendState(); drawUsage();
@@ -209,7 +214,7 @@ async function submit() {
   if (!choice().model) return modelBox();
   if (!st.cur) { const { provider, model, effort, mode } = st.choice; st.cur = await rpc('session.create', { workspace: st.spec, provider, model, effort, mode }); }
   await rpc('chat.send', { id: st.cur.id, text });
-  $('input').value = ''; grow(); $('log').scrollTop = 1e9;
+  $('input').value = ''; grow(); if (touch) $('input').blur(); $('log').scrollTop = 1e9;
 }
 function grow() { const t = $('input'); t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; sendState(); }
 
@@ -217,7 +222,7 @@ function grow() { const t = $('input'); t.style.height = 'auto'; t.style.height 
 let tab = '', term = null, editor = null, file = null;
 function drawPanel() {
   const TABS = [['files', 'folder', 'Файлы'], ['term', 'term', 'Терминал'], ['diff', 'diff', 'Изменения']];
-  $('tabs').replaceChildren(...TABS.map(([id, ic, t]) => h('button' + (tab === id ? '.on' : ''), { title: t, 'aria-label': t, disabled: !st.spec, onclick: () => { tab = tab === id ? '' : id; drawPanel(); } }, label(ic, t))));
+  $('tabs').replaceChildren(h('button.chat' + (tab ? '' : '.on'), { onclick: () => { tab = ''; drawPanel(); } }, label('chat', 'Чат')), ...TABS.map(([id, ic, t]) => h('button' + (tab === id ? '.on' : ''), { title: t, 'aria-label': t, disabled: !st.spec, onclick: () => { tab = tab === id && !narrow() ? '' : id; drawPanel(); } }, label(ic, t))));
   $('panel').hidden = !tab || !st.spec;
   for (const [id] of TABS) $('p-' + id).hidden = tab !== id;
   if (!st.spec) return;
@@ -260,10 +265,10 @@ async function openFile(path) {
   $('code').replaceChildren();
   editor = new EditorView({ doc: text, parent: $('code'), extensions: [keymap.of([{ key: 'Mod-s', run: () => { guard(saveFile)(); return true; } }]), basicSetup, syntaxHighlighting(colors), lang || [],
     EditorView.theme({}, { dark: true }), EditorView.updateListener.of((u) => { if (u.docChanged && !file.dirty) { file.dirty = true; fileBar(); } })] });
-  fileBar();
+  fileBar(); $('p-files').className = 'open';
   for (const b of $('tree').querySelectorAll('button')) b.className = b.title === path ? 'on' : '';
 }
-function fileBar() { $('filebar').replaceChildren(...(file ? [h('span', {}, file.path), h('button.btn' + (file.dirty ? '.main' : ''), { disabled: !file.dirty, onclick: guard(saveFile) }, file.dirty ? 'Сохранить' : 'Сохранено')] : [])); }
+function fileBar() { $('filebar').replaceChildren(...(file ? [h('button.icon.back', { html: icon('left'), 'aria-label': 'К списку файлов', onclick: () => { $('p-files').className = ''; } }), h('span', {}, file.path), h('button.btn' + (file.dirty ? '.main' : ''), { disabled: !file.dirty, onclick: guard(saveFile) }, file.dirty ? 'Сохранить' : 'Сохранено')] : [])); }
 async function saveFile() {
   if (!file) return;
   const f = file, doc = editor.state.doc, text = doc.toString();
@@ -271,7 +276,7 @@ async function saveFile() {
   if (file === f) { f.dirty = !editor.state.doc.eq(doc); fileBar(); }
 }
 async function openTerm() {
-  const box = $('p-term'); box.replaceChildren();
+  const box = $('term-box'); box.replaceChildren();
   const x = new Terminal({ fontFamily: '"JetBrains Mono Variable", monospace', fontSize: 13, lineHeight: 1.25, theme: { background: '#121415', foreground: '#e3e5e1', cursor: '#ff7657', selectionBackground: '#e2502f66', black: '#2e3334', red: '#f38b8b', green: '#7cc4a0', yellow: '#eeb765', blue: '#83b4e0', magenta: '#d3a0d0', cyan: '#8fc6d8', white: '#d5d9d4', brightBlack: '#838b89', brightRed: '#ffa9a0', brightGreen: '#9adbb9', brightYellow: '#f8cd8a', brightBlue: '#a5cbf0', brightMagenta: '#e4bbe1', brightCyan: '#b0dce9', brightWhite: '#f4f5f2' } }), fit = new FitAddon();
   const t = (term = { x, fit, id: null });
   x.loadAddon(fit); x.open(box); fit.fit();
@@ -279,9 +284,9 @@ async function openTerm() {
   if (term !== t) return rpc('term.close', { id: t.id });
   x.onData((data) => rpc('term.write', { id: t.id, data }).catch(() => {}));
   x.onResize(({ cols, rows }) => rpc('term.resize', { id: t.id, cols, rows }).catch(() => {}));
-  x.focus();
+  if (!touch) x.focus();
 }
-new ResizeObserver(() => { if (tab === 'term') term?.fit.fit(); }).observe($('p-term'));
+new ResizeObserver(() => { if (tab === 'term') term?.fit.fit(); }).observe($('term-box'));
 async function drawDiff() {
   const g = await rpc('git', { spec: st.spec }), box = $('p-diff');
   if (!g.repo) return box.replaceChildren(h('.empty', {}, 'В этой папке нет репозитория Git, поэтому сравнивать не с чем.'));
@@ -292,7 +297,8 @@ async function drawDiff() {
 }
 
 /* Окна */
-const dlg = $('dlg');
+const dlg = $('dlg'); dlg.tabIndex = -1; dlg.autofocus = touch; // на телефоне окно не должно сразу вызывать клавиатуру
+dlg.onclick = (e) => { if (e.target === dlg && e.clientY < dlg.getBoundingClientRect().top) dlg.close(); };
 function box(...kids) { dlg.replaceChildren(...kids.flat().filter(Boolean)); if (!dlg.open) dlg.showModal(); }
 const closeBtn = (t = 'Закрыть') => h('button.btn', { type: 'button', onclick: () => dlg.close() }, t);
 function confirmBox(title, text, yes, extra) {
@@ -324,13 +330,13 @@ async function openProject(spec, secret) {
   if (JSON.stringify(st.spec) === JSON.stringify(spec)) return;
   const r = await withSsh(spec, secret, (s) => rpc('project.open', { spec, secret: s }));
   if (term?.id) rpc('term.close', { id: term.id }).catch(() => {});
-  term = null; editor?.destroy(); editor = null; file = null; openDirs.clear(); openDirs.add('.');
-  for (const x of ['p-term', 'tree', 'code', 'filebar', 'p-diff']) $(x).replaceChildren();
+  term = null; editor?.destroy(); editor = null; file = null; $('p-files').className = ''; openDirs.clear(); openDirs.add('.');
+  for (const x of ['term-box', 'tree', 'code', 'filebar', 'p-diff']) $(x).replaceChildren();
   st.spec = r.spec; st.recent = r.recent;
 }
 function projectBox(type = 'local') {
   const bad = h('.bad'), body = h('div');
-  const go = async (spec, secret) => { try { await openProject(spec, secret); dlg.close(); draw(); $('input').focus(); } catch (e) { projectBox(type); dlg.querySelector('.bad').textContent = e.message; } };
+  const go = async (spec, secret) => { try { await openProject(spec, secret); dlg.close(); draw(); if (!touch) $('input').focus(); } catch (e) { projectBox(type); dlg.querySelector('.bad').textContent = e.message; } };
   const seg = h('.seg', {}, [['local', 'Этот компьютер'], ['ssh', 'Сервер по SSH']].map(([id, t]) => h('button' + (id === type ? '.on' : ''), { onclick: () => projectBox(id) }, t)));
   const recent = st.recent.filter((r) => r.type === type);
   const rec = recent.length ? [h('label', {}, 'Недавние'), h('.pick', {}, recent.map((r) => h('button', { onclick: () => go(r) }, h('span', {}, r.path), r.type === 'ssh' && h('small', {}, `${r.user}@${r.host}`))))] : [];
@@ -357,6 +363,12 @@ function projectBox(type = 'local') {
         box(h('h2', {}, `Папка на ${spec.host}`), body, bad); await browser(spec, used);
       } catch (e) { projectBox('ssh'); dlg.querySelector('.bad').textContent = e.message; }
     } }, 'Подключиться')));
+}
+function optsBox() {
+  const c = choice(), row = (name, list, value, set) => { const f = field(name, { tag: 'select' }); f.input.append(...list.map(([v, t]) => h('option', { value: v }, t))); f.input.value = value; f.input.onchange = guard(() => set(f.input.value)); return f.el; };
+  box(h('h2', {}, 'Параметры'), !st.cur && h('label', {}, 'Проект', h('button.btn.pickup', { onclick: () => projectBox(st.spec?.type) }, st.spec ? where(st.spec) : 'Открыть проект')),
+    row('Права агента', MODES, c.mode, async (v) => { $('mode').value = v; await $('mode').onchange(); if (dlg.open || v === 'auto') optsBox(); }), row('Глубина размышлений', EFFORT, c.effort || '', (v) => setChoice({ effort: v })),
+    h('.foot', {}, closeBtn('Готово')));
 }
 function modelsBox() {
   box(h('h2', {}, 'Модели'), h('p', {}, 'Ключи хранятся только на этом компьютере. Платите напрямую сервису, по его ценам.'),
@@ -434,12 +446,24 @@ $('mode').onchange = guard(async () => {
   await setChoice({ mode });
 });
 $('effort').onchange = guard(() => setChoice({ effort: $('effort').value }));
+$('opts').onclick = optsBox; $('sub').onclick = () => projectBox(st.spec?.type); $('new2').innerHTML = icon('plus'); $('new2').onclick = newSession;
 $('project').onclick = () => projectBox(st.spec?.type); $('model').onclick = () => (st.providers.some((p) => p.ready && p.id !== 'ollama') ? modelBox() : modelsBox());
 $('composer').onsubmit = (e) => { e.preventDefault(); guard(submit)(); };
 $('input').oninput = grow;
-$('input').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!st.cur?.running) guard(submit)(); } };
+$('input').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touch) { e.preventDefault(); if (!st.cur?.running) guard(submit)(); } };
 let findTimer;
 $('find').oninput = () => { clearTimeout(findTimer); findTimer = setTimeout(guard(async () => { const q = $('find').value.trim(); st.found = q ? new Set(await rpc('session.search', { q })) : null; drawSessions(); }), 200); };
 DOMPurify.addHook('afterSanitizeAttributes', (n) => { if (n.tagName === 'A') { n.target = '_blank'; n.rel = 'noopener noreferrer'; } });
 addEventListener('beforeunload', (e) => { if (file?.dirty) e.preventDefault(); });
+for (const [t, data] of [['Esc', '\x1b'], ['Tab', '\t'], ['Ctrl C', '\x03'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C']]) $('keys').append(h('button', { onpointerdown: (e) => e.preventDefault(), onclick: () => { if (term?.id) rpc('term.write', { id: term.id, data }).catch(() => {}); } }, t));
+// Высота без экранной клавиатуры: iOS сам страницу не сжимает.
+if (touch && window.visualViewport) {
+  const vv = visualViewport, top = {};
+  const fit = () => {
+    top[innerWidth] = Math.max(top[innerWidth] || 0, vv.height);
+    document.documentElement.style.setProperty('--vh', `${vv.height}px`);
+    document.body.classList.toggle('kb', top[innerWidth] - vv.height > 120); scrollTo(0, 0);
+  };
+  vv.addEventListener('resize', fit); fit();
+}
 connect();
