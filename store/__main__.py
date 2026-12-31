@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 from .api import ApiError, FunPay, Playerok
 from .bot import Bot, load_products, telegram
 from .db import DB
+from .skins import Lis, Skins, load_skins
 
 
 def clients(db, live=False):
@@ -36,6 +37,7 @@ def main(argv=None):
     add = commands.add_parser("add", help="пополнить склад из файла, одна строка = один товар")
     add.add_argument("product")
     add.add_argument("file")
+    commands.add_parser("skins", help="какие скины бот выставит и почём (ключи не нужны)")
     commands.add_parser("orders", help="последние заказы")
     done = commands.add_parser("done", help="заказ выдан вручную, бот его не тронет")
     done.add_argument("order", help="например funpay:ENHZGW8Q")
@@ -47,19 +49,32 @@ def main(argv=None):
         with open(args.config, "rb") as f:
             config = tomllib.load(f)
         products = load_products(config)
+        rules = load_skins(config)
     except (OSError, ValueError) as e:
         sys.exit(f"{e}\nОбразец настроек: store/shop.example.toml")
     db = DB(args.db, scratch=args.command == "run" and not args.live)
 
+    live = args.command == "run" and args.live
+    lis = Lis(os.getenv("LIS_SKINS_API_KEY", ""), live=live) if rules else None
+
     if args.command == "check":
         failed = False
-        for client in clients(db):
+        for client in clients(db) + ([lis] if lis else []):
             try:
                 print(f"{client.name}: OK, {client.describe()}")
             except ApiError as e:
                 failed = True
                 print(f"{client.name}: ОШИБКА, {e}")
         sys.exit(failed)
+    elif args.command == "skins":
+        if not rules:
+            sys.exit(f"В {args.config} нет раздела [skins]")
+        try:
+            for name, (cost, price) in Skins(db, lis, rules, print).plan().items():
+                print(f"{name}: закупка ${cost:.2f}, цена {price} ₽, "
+                      f"прибыль {rules['net'](price) - cost * rules['usd_rub']:.0f} ₽")
+        except ApiError as e:
+            sys.exit(str(e))
     elif args.command == "stock":
         for p in products:
             if p["mode"] == "stock":
@@ -89,8 +104,12 @@ def main(argv=None):
         settings = config.get("settings", {})
         notify = telegram(os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID"))
         prefix = "" if args.live else "[ПРОБА] "
+        tell = lambda text: notify(prefix + text)
+        shops = clients(db, args.live)
+        if rules and not (lis.api_key and any(c.name == "playerok" for c in shops)):
+            sys.exit("Для скинов нужны LIS_SKINS_API_KEY и PLAYEROK_API_KEY в .env")
         try:
-            Bot(db, clients(db, args.live), products, lambda text: notify(prefix + text),
+            Bot(db, shops, products, tell, skins=Skins(db, lis, rules, tell) if rules else None,
                 interval=settings.get("interval", 15),
                 low_stock=settings.get("low_stock", 3)).run()
         except KeyboardInterrupt:

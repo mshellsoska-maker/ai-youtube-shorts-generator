@@ -303,3 +303,18 @@ def test_config_errors_are_caught():
     for product in ({"id": "a", "message": "no goods"}, {"id": "a", "mode": "x"}, {}):
         with pytest.raises(ValueError):
             load_products({"product": [product]})
+
+
+def test_listing_image_is_sent_as_graphql_multipart(shop, monkeypatch):
+    seen = {}
+
+    def handle(path, query, headers, raw):
+        seen.update(type=headers["Content-Type"], raw=raw)
+        return 200, {"data": {"createItem": {"id": "new"}}}
+
+    monkeypatch.setattr(shop, "handle", handle)
+    assert shop.pk.create({"name": "Скин"}, ("a.png", b"PNG", "image/png")) == "new"
+    raw = seen["raw"]
+    assert seen["type"].startswith("multipart/form-data")
+    assert raw.index(b'name="operations"') < raw.index(b'name="map"') < raw.index(b'filename="a.png"')
+    assert b'"files": [null]' in raw and b'{"0": ["variables.files.0"]}' in raw

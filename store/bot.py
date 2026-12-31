@@ -46,9 +46,11 @@ def telegram(token, chat_id):
 
 
 class Bot:
-    def __init__(self, db, clients, products, notify, interval=15, low_stock=3, pause=1):
+    def __init__(self, db, clients, products, notify, interval=15, low_stock=3, pause=1,
+                 skins=None):
         self.db, self.clients, self.products, self.notify = db, clients, products, notify
         self.interval, self.low_stock, self.pause = max(5, interval), low_stock, pause
+        self.skins = skins
         self.fails = {c.name: 0 for c in clients}
         self.next_at = {c.name: 0 for c in clients}
         self.reviews_at = {c.name: 0 for c in clients}
@@ -66,6 +68,8 @@ class Bot:
         try:
             getattr(self, "collect_" + name)(client)
             self.deliver_due(client)
+            if self.skins and name == "playerok":
+                self.skins.tick(client)
             if time.time() >= self.reviews_at[name]:
                 getattr(self, "reviews_" + name)(client)
                 self.reviews_at[name] = time.time() + REVIEW_EVERY
@@ -179,6 +183,9 @@ class Bot:
             return
         if order.status != "paid":
             raise Rejected(f"неизвестный статус {order.status}")
+
+        if self.skins and client.name == "playerok" and (skin := self.skins.match(order)):
+            return self.skins.deliver(client, row, order, skin)
 
         product = self.match(client.name, order)
         if order.self_delivered:

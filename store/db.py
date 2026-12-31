@@ -14,6 +14,15 @@ CREATE TABLE IF NOT EXISTS orders(
     attempts INTEGER NOT NULL DEFAULT 0,  -- how many times the goods may have left us
     errors INTEGER NOT NULL DEFAULT 0, next_try REAL NOT NULL DEFAULT 0,
     reviewed INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS listings(  -- skins put on sale by the bot
+    item_id TEXT PRIMARY KEY, name TEXT NOT NULL, title TEXT NOT NULL, price REAL NOT NULL,
+    state TEXT NOT NULL);            -- draft, live, blocked, gone
+CREATE TABLE IF NOT EXISTS buys(      -- skin purchases, one row per attempt
+    custom_id TEXT PRIMARY KEY, order_key TEXT NOT NULL, name TEXT NOT NULL,
+    state TEXT NOT NULL,             -- buying, bought, delivered, returned, refunded
+    cost REAL NOT NULL,              -- USD: the limit while buying, then what was really paid
+    revenue REAL NOT NULL,           -- RUB after the commission
+    notified INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, done REAL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 """
 
