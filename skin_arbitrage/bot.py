@@ -26,7 +26,7 @@ HELP = """/scan – найти сделки сейчас
 
 @dataclass
 class Config:
-    lis_sell_fee: float = 0.10
+    lis_sell_fee: float = 0.20
     min_roi: float = 0.05
     max_roi: float = 0.60
     min_price: float = 2

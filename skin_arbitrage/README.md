@@ -21,11 +21,18 @@
 4. `pip install requests python-dotenv`
 5. `python -m skin_arbitrage.bot`
 
+## Railway (можно с телефона)
+
+Start command в Settings сервиса: `python -u -m skin_arbitrage.bot`.
+Подключи Volume (`/data`), переменные из `env.example` впиши в Variables. Без
+`TELEGRAM_CHAT_ID` бот на любое сообщение ответит твоим id.
+
 Тесты: `python -m unittest skin_arbitrage.tests.test_arbitrage`
 
 ## Ограничения
 
-- `LIS_SELL_FEE=0.10` – допущение. Поставь реальную потерю с сайта.
+- `LIS_SELL_FEE=0.20` – допущение: LIS не публикует комиссию, обзоры расходятся (0–40%).
+  После первой продажи поставь реальную потерю относительно цены на LIS.
 - Цена LIS – это цена продавцов, а не гарантированная выплата тебе.
 - Цены Steam берутся из дампа CSGO Trader и отстают; перед сделкой проверь стакан.
 - Прибыль LIS → Steam остаётся на кошельке Steam, вывести её в деньги нельзя.

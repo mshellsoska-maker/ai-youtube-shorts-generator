@@ -49,7 +49,7 @@ class MarketTest(unittest.TestCase):
     def test_both_routes(self):
         lis = [{"name": n, "price": 10, "count": 50} for n in ("A", "B", "C", "Sticker | D")]
         prices = {"A": steam(13.8), "B": steam(8), "C": steam(10), "Sticker | D": steam(13.8)}
-        found = {(s.route, s.name): s for s in find_signals(lis, prices, Config())}
+        found = {(s.route, s.name): s for s in find_signals(lis, prices, Config(lis_sell_fee=0.10))}
         self.assertEqual(set(found), {(LIS_STEAM, "A"), (STEAM_LIS, "B")})
         self.assertAlmostEqual(found[LIS_STEAM, "A"].profit, 2)
         self.assertAlmostEqual(found[STEAM_LIS, "B"].profit, 1)
