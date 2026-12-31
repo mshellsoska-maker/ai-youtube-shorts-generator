@@ -196,7 +196,7 @@ aside,.wide aside{visibility:visible;position:fixed;inset:0 auto 0 0;width:min(3
 aside.on{translate:0;box-shadow:0 0 0 100vw #000000b8}
 aside>button,.tools button,.find{min-height:46px}.s .t{padding:11px 10px}.s .x{display:none}
 .brand{height:84px}#mark{width:46px}.brand b{font-size:24px}aside>.new{min-height:52px;font-size:16px}
-.tools{grid-template-columns:repeat(3,1fr);gap:8px}.tools button{display:grid;justify-items:start;gap:0;padding:12px 9px 12px 10px;border-radius:16px;font-size:13px;font-weight:500;line-height:1.35;background:var(--mat);box-shadow:var(--edge)}.tools button svg{width:22px;height:22px;margin-bottom:8px;color:#82aeff;fill:#5b93ff24}.tools small{margin:0;max-width:100%;font-size:12px;font-weight:400}
+.tools{grid-template-columns:repeat(2,1fr);gap:8px}.tools button{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;justify-items:start;gap:0 10px;padding:9px 10px;border-radius:16px;font-size:13px;font-weight:500;line-height:1.35;background:var(--mat);box-shadow:var(--edge)}.tools button>span:first-child{grid-row:span 2}.tools button svg{width:22px;height:22px;color:#82aeff;fill:#5b93ff24}.tools small{margin:0;max-width:100%;font-size:12px;font-weight:400}
 
 #log{padding:18px 16px 22px}.m-user{max-width:88%;margin-top:14px}.tool summary{min-height:40px}.tool.ask .btns{display:grid;grid-template-columns:1fr 1.5fr}.btn{min-height:46px;padding-inline:18px;border-radius:14px}
 .icon{padding:11px}
@@ -239,3 +239,6 @@ dialog{width:min(560px,100%);margin-inline:auto}#toast{bottom:16px}}
 @media(max-width:385px){#model span+span{display:block}#model span:first-child{display:none!important}.hero h2{font-size:30px}}
 @media(max-width:345px){.hero h2{font-size:27px}.hero .art{width:140px}#opts span:first-child{display:none!important}.row button{padding-inline:5px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+/* Подключение Telegram */
+.steps .step{display:flex;gap:12px;align-items:center;padding:12px 14px}.steps .step+.step{border-top:1px solid #ffffff12}.step i{flex:none;display:grid;place-items:center;width:26px;height:26px;border-radius:9px;font:600 13px var(--sans);color:#a9caff;background:#5b93ff2b;box-shadow:inset 0 1px #ffffff26}
+.qr{width:216px;margin:6px auto 14px;padding:16px;border-radius:22px;background:#fff;box-shadow:0 0 70px #3f7bff73}.qr svg{display:block;width:100%;height:auto}a.btn{text-decoration:none;color:inherit}

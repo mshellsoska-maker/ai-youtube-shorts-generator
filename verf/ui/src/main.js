@@ -3,12 +3,14 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import qrcode from 'qrcode-generator';
 import { basicSetup, EditorView } from 'codemirror';
 import { keymap } from '@codemirror/view';
 import { LanguageDescription, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import { tags as T, highlightTree, classHighlighter } from '@lezer/highlight';
 import { icon, hero, robot } from './art.js';
+import { EFFORT, MODES, IDEAS, base, modelName, where, some, lines, sizeOf, parseDiff } from '../../server/shared.js';
 
 const $ = (id) => document.getElementById(id);
 // Весь текст попадает в страницу как текст; разметкой считаются только собственные значки (html).
@@ -52,14 +54,9 @@ const rpc = (method, params) => new Promise((resolve, reject) => {
 });
 
 /* Состояние */
-const st = { providers: [], recent: [], plugins: [], schedule: [], sessions: [], cur: null, spec: null, choice: { mode: 'ask', effort: '' }, busy: '', found: null, changes: new Map() };
-const EFFORT = [['', 'Обычно'], ['low', 'Быстро'], ['medium', 'Средне'], ['high', 'Глубоко'], ['xhigh', 'Очень глубоко'], ['max', 'Максимум']];
-const MODES = [['ask', 'Спрашивать обо всём'], ['edits', 'Правки без вопросов'], ['auto', 'Полный доступ']];
-const base = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
+const st = { providers: [], recent: [], plugins: [], schedule: [], telegram: {}, sessions: [], cur: null, spec: null, choice: { mode: 'ask', effort: '' }, busy: '', found: null, changes: new Map() };
 const touch = matchMedia('(pointer: coarse)').matches, phone = matchMedia('(max-width:720px),(pointer:coarse) and (max-height:500px)'), narrow = () => phone.matches;
-const modelName = (id) => id.split('/').pop().replace(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/, (_, n, a, b) => `Claude ${n[0].toUpperCase()}${n.slice(1)} ${a}${b ? '.' + b : ''}`);
 const SHORT = { ask: 'Спрашивает', edits: 'Правит сам', auto: 'Полный доступ' };
-const where = (w) => (w.type === 'ssh' ? `${base(w.path)} на ${w.host}` : base(w.path));
 
 async function boot() {
   Object.assign(st, await rpc('state'));
@@ -71,6 +68,7 @@ async function boot() {
 function draw() { drawSessions(); drawBar(); drawLog(); drawPanel(); }
 
 function onEvent(e) {
+  if (e.type === 'telegram') { st.telegram = e.telegram; drawState(); if (dlg.open && dlg.querySelector('.tg')) telegramBox(true); return; }
   if (e.type === 'sessions') { st.sessions = e.list; return drawSessions(); }
   if (e.type === 'term') return term?.id === e.id && term.x.write(e.data);
   if (e.type === 'term-exit') { if (term?.id === e.id) { term = null; $('term-box').replaceChildren(h('.empty', {}, h('button.btn', { onclick: guard(openTerm) }, 'Открыть терминал заново'))); } return; }
@@ -92,13 +90,13 @@ function onEvent(e) {
 }
 
 /* Левая колонка */
-const some = (n, one, few, many) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? one : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? few : many}`;
 function drawState() {
   const wait = st.sessions.filter((s) => s.waiting).length, run = st.sessions.filter((s) => s.running && !s.waiting).length, face = wait ? 'ask' : run ? 'work' : 'idle';
   if ($('mark').className !== face) { $('mark').className = face; $('mark').innerHTML = robot(face); }
   $('state').textContent = wait ? `Ждёт вас: ${wait}` : run ? `В работе: ${run}` : 'Готов к работе';
   const on = st.schedule.filter((t) => t.enabled).length, pl = st.plugins.filter((p) => p.enabled).length, keys = st.providers.filter((p) => p.hasKey);
-  for (const [id, note] of [['nav-schedule', on ? some(on, 'задание', 'задания', 'заданий') : 'Нет заданий'], ['nav-plugins', pl ? some(pl, 'включён', 'включены', 'включено') : 'Нет'], ['nav-models', keys.length > 1 ? some(keys.length, 'сервис', 'сервиса', 'сервисов') : keys[0]?.name || 'Подключить']]) $(id).lastChild.textContent = note;
+  const tg = st.telegram || {};
+  for (const [id, note] of [['nav-telegram', tg.error ? 'Нет связи' : tg.owner ? 'Подключён' : tg.on ? 'Откройте бота' : 'Подключить'], ['nav-schedule', on ? some(on, 'задание', 'задания', 'заданий') : 'Нет заданий'], ['nav-plugins', pl ? some(pl, 'включён', 'включены', 'включено') : 'Нет'], ['nav-models', keys.length > 1 ? some(keys.length, 'сервис', 'сервиса', 'сервисов') : keys[0]?.name || 'Подключить']]) $(id).lastChild.textContent = note;
 }
 function drawSessions() {
   drawState();
@@ -143,12 +141,6 @@ function drawLog() {
     (!ready || !st.spec) && h('.btns', {}, !ready && h('button.btn.main', { onclick: modelsBox }, 'Подключить модель'), !st.spec && h('button.btn' + (ready ? '.main' : ''), { onclick: () => projectBox() }, 'Открыть проект'))), h('.art', { html: hero })));
   $('ideas').replaceChildren(...(ready && st.spec ? IDEAS : []).map(([ic, t, note, text]) => h('button', { onclick: () => { $('input').value = text; grow(); $('input').focus(); } }, label(ic, t), h('small', {}, note))));
 }
-const IDEAS = [
-  ['folder', 'Разобраться в проекте', 'Из чего состоит и с чего начать', 'Расскажи, как устроен этот проект: главные части, как они связаны и с чего начать чтение.'],
-  ['search', 'Найти ошибку', 'Опишите, что идёт не так', 'Найди и исправь ошибку: '],
-  ['check', 'Написать тесты', 'Для функции, файла или модуля', 'Напиши тесты для '],
-  ['diff', 'Проверить изменения', 'Что может сломаться до коммита', 'Посмотри мои незакоммиченные изменения и скажи, что в них может сломаться.'],
-];
 // Робот под перепиской: лицо и подпись говорят, чем сейчас занят агент.
 function mood(c) {
   const last = c.log.at(-1);
@@ -171,7 +163,6 @@ function edited(c) {
   const from = c.log.findLastIndex((i) => i.kind === 'user'), done = c.log.slice(from + 1).filter((i) => i.status === 'ok' && (i.name === 'edit_file' || i.name === 'write_file'));
   return done.length ? done.reduce((r, i) => { const [a, b] = sizeOf(i); return [r[0], r[1] + a, r[2] + b]; }, [new Set(done.map((i) => i.input.path)).size, 0, 0]) : null;
 }
-const sizeOf = (i) => (i.name === 'edit_file' ? [lines(i.input.new_text).length, lines(i.input.old_text).length] : i.name === 'write_file' ? [lines(i.input.content).length, 0] : null);
 const NAMES = { list_dir: ['folder', 'Папка'], read_file: ['file', 'Чтение'], search: ['search', 'Поиск'], edit_file: ['pen', 'Правка'], write_file: ['pen', 'Запись'], run_command: ['term', 'Команда'] };
 const STATUS = { run: 'выполняется', ask: 'ждёт решения', ok: 'готово', fail: 'ошибка', denied: 'не выполнено' };
 const langs = new Map();
@@ -201,7 +192,6 @@ function changes(l, o) {
   const sum = out.reduce((s, [f, t]) => s + t - f, 0);
   return sum > l.length * 0.7 ? [] : out; // строка переписана целиком: отмечать нечего
 }
-const lines = (t) => (t ? String(t).replace(/\n$/, '').split('\n') : []);
 function rows(path, before, after) {
   const a = lines(before), b = lines(after), all = [...a, ...b].filter((l) => l.trim());
   // Общий отступ на узком экране только мешает читать. Для нового файла его нет смысла убирать.
@@ -400,19 +390,6 @@ async function drawDiff() {
     }));
 }
 const folded = new Map();
-// Разбирает вывод git diff на файлы и участки, чтобы показывать строки с номерами, а не служебный текст.
-function parseDiff(text) {
-  const out = []; let f, hunk, a = 0, b = 0;
-  for (const l of text.split(/\r?\n/)) {
-    if (l.startsWith('diff --git ')) { out.push(f = { path: l.replace(/^diff --git "?a\/.* "?b\/(.*?)"?$/, '$1'), plus: 0, minus: 0, hunks: [] }); hunk = null; continue; }
-    if (!f) continue;
-    const at = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l);
-    if (at) { a = +at[1]; b = +at[2]; f.hunks.push(hunk = { from: b, lines: [] }); continue; }
-    if (!hunk) { if (l.startsWith('new file')) f.note = 'Новый файл'; else if (l.startsWith('deleted')) f.note = 'Файл удалён'; else if (l.startsWith('rename from ')) f.note = `Был ${l.slice(12)}`; else if (l.startsWith('Binary')) f.note = 'Двоичный файл'; continue; }
-    if (l[0] === '+') { f.plus++; hunk.lines.push(['add', b++, l.slice(1)]); } else if (l[0] === '-') { f.minus++; hunk.lines.push(['del', a++, l.slice(1)]); } else if (l[0] === ' ') { a++; hunk.lines.push(['', b++, l.slice(1)]); }
-  }
-  return out;
-}
 function hunks(f) {
   const out = [], nodes = [];
   f.hunks.slice(0, 400).forEach((x, k) => {
@@ -560,6 +537,24 @@ function pluginsBox(add = !st.plugins.length) {
     st.plugins.map((p) => h('.rowi.list', {}, h('div', {}, h('b', {}, p.name), h('small', {}, [p.command, ...p.args].join(' '))), toggle(p.name, p.enabled, () => save({ ...p, enabled: !p.enabled })), bin(p.name, async () => { Object.assign(st, await rpc('plugin.delete', { id: p.id })); pluginsBox(); }))),
     add && [name.el, cmd.el], bad, h('.foot', {}, closeBtn(), h('button.btn.main', { onclick: () => { if (!add) return pluginsBox(true); const [command, ...args] = split(cmd.input.value); save({ name: name.input.value, command, args }); } }, add ? 'Добавить' : 'Новый плагин')));
 }
+// Бот в Telegram: ключ из @BotFather, затем одноразовая ссылка, по которой бот узнаёт хозяина.
+async function telegramBox(quiet) {
+  let t = st.telegram || {};
+  if (!quiet && t.on && !t.owner) { Object.assign(st, await rpc('telegram.invite').catch(() => ({}))); t = st.telegram; }
+  const bad = h('.bad', {}, t.error || ''), key = h('input', { type: 'password', placeholder: '123456789:AAE…', autocomplete: 'off', 'aria-label': 'Ключ бота' });
+  const off = async () => { if (await confirmBox('Отключить бота?', 'Он перестанет отвечать, ключ будет удалён с этого компьютера. Сессии останутся.', 'Отключить')) { Object.assign(st, await rpc('telegram.off')); } telegramBox(); };
+  const save = async () => { bad.textContent = 'Подключаю…'; try { Object.assign(st, await rpc('telegram.save', { token: key.value })); drawState(); telegramBox(true); } catch (e) { bad.textContent = e.message; } };
+  const step = (n, ...text) => h('.step', {}, h('i', {}, n), h('div', {}, ...text)), out = (href, text) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
+  if (!t.on) return box(h('h2.tg', {}, 'Telegram'), h('p', {}, 'Ставьте задачи с телефона. Бот пришлёт ответ и спросит разрешение на каждую правку.'),
+    h('.group.steps', {}, step(1, 'Откройте ', out('https://t.me/BotFather', '@BotFather'), ' и отправьте ему /newbot'), step(2, 'Придумайте боту имя'), step(3, 'Скопируйте сюда ключ, который он пришлёт')), h('label', {}, 'Ключ бота', key), bad,
+    h('.foot', {}, closeBtn('Отмена'), h('button.btn.main', { onclick: save }, 'Подключить')));
+  if (t.owner) return box(h('h2.tg', {}, 'Telegram'), h('.rowi.list', {}, h('span', { html: robot(t.error ? 'error' : 'happy'), style: 'width:44px' }), h('div', {}, h('b', {}, t.username ? `@${t.username}` : 'Бот'), h('small', {}, `Слушается только вас: ${t.owner}`)), !t.fixed && bin('бота', off)), bad,
+    h('p', {}, 'Бот отвечает, пока Verf запущен на этом компьютере. Переписка и фрагменты кода проходят через серверы Telegram.'), h('.foot', {}, closeBtn(), t.username && h('a.btn.main', { href: `https://t.me/${t.username}`, target: '_blank', rel: 'noopener' }, 'Открыть бота')));
+  let code = null;
+  if (t.link) { const q = qrcode(0, 'M'); q.addData(t.link); q.make(); code = h('.qr', { html: q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }) }); }
+  box(h('h2.tg', {}, 'Остался один шаг'), h('p', {}, 'Наведите камеру телефона на код и нажмите в Telegram «Начать». Бот запомнит вас и не будет отвечать никому другому.'), code || (!t.error && h('.empty', {}, 'Связываюсь с Telegram…')), bad,
+    t.link && h('p.fine', {}, 'Код действует 15 минут и только один раз. Никому его не показывайте.'), h('.foot', {}, !t.fixed && h('button.btn', { onclick: off }, 'Отключить'), t.link ? h('a.btn.main', { href: t.link, target: '_blank', rel: 'noopener' }, 'Открыть здесь') : closeBtn()));
+}
 const toggle = (name, on, fn) => h('input.sw', { type: 'checkbox', checked: on, 'aria-label': `Включить «${name}»`, onchange: fn });
 const bin = (name, fn) => h('button.icon', { html: icon('trash'), title: 'Удалить', 'aria-label': `Удалить «${name}»`, onclick: guard(fn) });
 const DAYS = [[1, 'пн'], [2, 'вт'], [3, 'ср'], [4, 'чт'], [5, 'пт'], [6, 'сб'], [0, 'вс']];
@@ -576,7 +571,7 @@ function scheduleBox(add = !st.schedule.length) {
 }
 
 /* Запуск */
-for (const [id, ic, t, fn] of [['new', 'plus', 'Новая сессия', newSession], ['nav-schedule', 'clock', 'Расписание', scheduleBox], ['nav-plugins', 'plug', 'Плагины', pluginsBox], ['nav-models', 'chip', 'Модели', modelsBox]]) { $(id).replaceChildren(...label(ic, t), ...(id === 'new' ? [] : [h('small')])); $(id).onclick = () => { $(id).classList.add('lit'); fn(); }; }
+for (const [id, ic, t, fn] of [['new', 'plus', 'Новая сессия', newSession], ['nav-telegram', 'plane', 'Telegram', () => telegramBox()], ['nav-schedule', 'clock', 'Расписание', scheduleBox], ['nav-plugins', 'plug', 'Плагины', pluginsBox], ['nav-models', 'chip', 'Модели', modelsBox]]) { $(id).replaceChildren(...label(ic, t), ...(id === 'new' ? [] : [h('small')])); $(id).onclick = () => { $(id).classList.add('lit'); fn(); }; }
 dlg.addEventListener('close', () => { for (const b of document.querySelectorAll('.lit')) b.classList.remove('lit'); });
 const fold = (on) => { document.body.classList.toggle('wide', on); localStorage.wide = document.body.classList.contains('wide') ? 1 : ''; };
 fold(!!localStorage.wide);

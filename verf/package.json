@@ -19,6 +19,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
     "@modelcontextprotocol/sdk": "^1.32.3",
+    "marked": "^18.4.5",
     "node-pty": "^1.1.0",
     "openai": "^7.82.1",
     "ssh2": "^2.0.0",
@@ -40,7 +41,7 @@
     "electron": "^45.8.3",
     "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
-    "marked": "^18.4.5"
+    "qrcode-generator": "^2.0.4"
   },
   "private": true,
   "license": "MIT",
@@ -53,6 +54,7 @@
     },
     "files": [
       "server",
+      "bot",
       "electron",
       "ui/index.html",
       "ui/style.css",

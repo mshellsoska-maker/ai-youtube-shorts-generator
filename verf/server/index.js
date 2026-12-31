@@ -10,6 +10,7 @@ import { providerState, listModels, PROVIDERS } from './providers.js';
 import * as agent from './agent.js';
 import * as mcp from './mcp.js';
 import { saveTask, tick } from './schedule.js';
+import { telegram } from '../bot/telegram.js';
 
 const UI = path.join(path.dirname(fileURLToPath(import.meta.url)), '../ui');
 const FILES = { '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/main.js': ['dist/main.js', 'text/javascript'], '/main.css': ['dist/main.css', 'text/css'], '/icon.svg': ['icon.svg', 'image/svg+xml'] };
@@ -18,14 +19,14 @@ export async function startServer({ port = 4317 } = {}) {
   const token = crypto.randomBytes(24).toString('base64url');
   const clients = new Set();
   const all = (e) => { const t = JSON.stringify({ event: e }); for (const c of clients) c.send(t); };
-  agent.onEvent(all);
+  agent.onEvent((e) => { all(e); tg.event(structuredClone({ ...e, scheduled: e.session && sessions.has(e.session) ? sessions.get(e.session).scheduled : undefined })); });
   agent.repair();
 
   const brief = (s) => ({ id: s.id, title: s.title, updated: s.updated, workspace: s.workspace, scheduled: s.scheduled, running: agent.isRunning(s.id), waiting: agent.isWaiting(s.id) });
   const full = (s) => ({ ...brief(s), provider: s.provider, model: s.model, effort: s.effort, mode: s.mode, usage: s.usage, log: s.log });
   const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
   const listChanged = () => all({ type: 'sessions', list: sessions.list().map(brief) });
-  const state = () => ({ providers: providerState(), recent: config.recent, last: config.last, plugins: config.mcp, schedule: config.schedule, sessions: sessions.list().map(brief) });
+  const state = () => ({ providers: providerState(), recent: config.recent, last: config.last, plugins: config.mcp, schedule: config.schedule, telegram: tg.view(), sessions: sessions.list().map(brief) });
   const cleanSpec = (w) => (w.type === 'ssh' ? { type: 'ssh', ...pick(w, ['host', 'port', 'user', 'keyPath', 'path']) } : { type: 'local', path: w.path });
 
   const rpc = {
@@ -82,7 +83,14 @@ export async function startServer({ port = 4317 } = {}) {
     async 'plugin.delete'({ id }) { await mcp.stopPlugin(id); config.mcp = config.mcp.filter((p) => p.id !== id); saveConfig(); return state(); },
     'task.save'(t) { saveTask({ ...t, workspace: t.workspace && cleanSpec(t.workspace) }); return state(); },
     'task.delete'({ id }) { config.schedule = config.schedule.filter((t) => t.id !== id); saveConfig(); return state(); },
+    async 'telegram.save'({ token: t }) { await tg.save(t); return state(); },
+    'telegram.off'() { tg.off(); return state(); },
+    'telegram.invite'() { tg.invite(); return state(); },
   };
+  const tg = telegram({
+    config, saveConfig, rpc: async (method, params = {}) => structuredClone(await rpc[method](params)),
+    changed(t) { all({ type: 'telegram', telegram: t }); if (t.fixed && t.link) console.log(`\n  Telegram: откройте ссылку, чтобы стать владельцем бота. Она действует 15 минут.\n  ${t.link}\n`); },
+  });
 
   const hostOk = (req) => ['127.0.0.1', 'localhost'].includes((req.headers.host || '').split(':')[0]);
   const server = http.createServer(async (req, res) => {
@@ -133,8 +141,9 @@ export async function startServer({ port = 4317 } = {}) {
   });
   await new Promise((ok, no) => { server.once('error', no); server.listen(port, '127.0.0.1', ok); });
   const timer = setInterval(() => tick(listChanged), 20_000);
+  tg.start();
   const url = `http://127.0.0.1:${server.address().port}/#${token}`;
-  return { url, token, async close() { clearInterval(timer); agent.stopAll(); for (const c of clients) c.terminate(); closeLinks(); await mcp.stopPlugins(); await new Promise((r) => server.close(r)); } };
+  return { url, token, async close() { clearInterval(timer); tg.close(); agent.stopAll(); for (const c of clients) c.terminate(); closeLinks(); await mcp.stopPlugins(); await new Promise((r) => server.close(r)); } };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
