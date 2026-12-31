@@ -56,7 +56,7 @@ const st = { providers: [], recent: [], plugins: [], schedule: [], sessions: [],
 const EFFORT = [['', 'Обычно'], ['low', 'Быстро'], ['medium', 'Средне'], ['high', 'Глубоко'], ['xhigh', 'Очень глубоко'], ['max', 'Максимум']];
 const MODES = [['ask', 'Спрашивать обо всём'], ['edits', 'Правки без вопросов'], ['auto', 'Полный доступ']];
 const base = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
-const touch = matchMedia('(pointer: coarse)').matches, narrow = () => innerWidth <= 720;
+const touch = matchMedia('(pointer: coarse)').matches, phone = matchMedia('(max-width:720px),(pointer:coarse) and (max-height:500px)'), narrow = () => phone.matches;
 const modelName = (id) => id.split('/').pop().replace(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/, (_, n, a, b) => `Claude ${n[0].toUpperCase()}${n.slice(1)} ${a}${b ? '.' + b : ''}`);
 const SHORT = { ask: 'Спрашивает', edits: 'Правит сам', auto: 'Полный доступ' };
 const where = (w) => (w.type === 'ssh' ? `${base(w.path)} на ${w.host}` : base(w.path));
@@ -149,7 +149,7 @@ function mood(c) {
   return last.kind === 'text' ? ['work', 'Отвечаю'] : ['think', 'Думаю'];
 }
 function drawBusy() {
-  const c = st.cur, old = $('busy'); if (!c?.log.length) return old?.remove();
+  const c = st.cur, old = $('busy'); $('tabs').classList.toggle('wait', !!c?.log.some((i) => i.status === 'ask')); if (!c?.log.length) return old?.remove();
   const [face, text] = mood(c), key = face + text;
   if (old?.dataset.key === key && !old.nextSibling) return;
   const el = h('.busy.' + face, { id: 'busy' }, h('span', { html: robot(face) }), text); el.dataset.key = key;
@@ -196,7 +196,7 @@ function drawBar() {
   $('project').replaceChildren(...label(st.spec?.type === 'ssh' ? 'server' : 'folder', st.spec ? where(st.spec) : 'Открыть проект'));
   $('project').title = st.spec?.path || ''; $('project').disabled = !!st.cur;
   $('model').replaceChildren(...label('chip', c.model ? modelName(c.model) : 'Выбрать модель')); $('model').title = c.model || '';
-  $('sub').textContent = st.spec ? where(st.spec) : 'Открыть проект'; $('sub').disabled = !!st.cur;
+  $('sub').textContent = st.spec ? where(st.spec) : 'Открыть проект';
   $('opts').replaceChildren(...label('tune', SHORT[c.mode])); $('opts').className = c.mode;
   $('mode').value = c.mode; $('mode').className = c.mode; $('effort').value = c.effort || '';
   $('send').innerHTML = icon(st.cur?.running ? 'stop' : 'up'); $('send').setAttribute('aria-label', st.cur?.running ? 'Остановить' : 'Отправить');
@@ -223,7 +223,7 @@ async function submit() {
   if (!choice().model) return modelBox();
   if (!st.cur) { const { provider, model, effort, mode } = st.choice; st.cur = await rpc('session.create', { workspace: st.spec, provider, model, effort, mode }); }
   await rpc('chat.send', { id: st.cur.id, text });
-  $('input').value = ''; grow(); if (touch) $('input').blur(); $('log').scrollTop = 1e9;
+  $('input').value = ''; grow(); if (touch) { $('input').blur(); wide(false); } $('log').scrollTop = 1e9;
 }
 function grow() { const t = $('input'); t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; sendState(); }
 
@@ -272,7 +272,7 @@ async function openFile(path) {
   editor?.destroy();
   file = { path, dirty: false, crlf: text.includes('\r\n') };
   $('code').replaceChildren();
-  editor = new EditorView({ doc: text, parent: $('code'), extensions: [keymap.of([{ key: 'Mod-s', run: () => { guard(saveFile)(); return true; } }]), basicSetup, syntaxHighlighting(colors), lang || [],
+  editor = new EditorView({ doc: text, parent: $('code'), extensions: [keymap.of([{ key: 'Mod-s', run: () => { guard(saveFile)(); return true; } }]), basicSetup, syntaxHighlighting(colors), lang || [], narrow() ? EditorView.lineWrapping : [],
     EditorView.theme({}, { dark: true }), EditorView.updateListener.of((u) => { if (u.docChanged && !file.dirty) { file.dirty = true; fileBar(); } })] });
   fileBar(); $('p-files').className = 'open';
   for (const b of $('tree').querySelectorAll('button')) b.className = b.title === path ? 'on' : '';
@@ -375,9 +375,10 @@ function projectBox(type = 'local') {
 }
 function optsBox() {
   const c = choice(), row = (name, list, value, set) => { const f = field(name, { tag: 'select' }); f.input.append(...list.map(([v, t]) => h('option', { value: v }, t))); f.input.value = value; f.input.onchange = guard(() => set(f.input.value)); return f.el; };
-  box(h('h2', {}, 'Параметры'), !st.cur && h('label', {}, 'Проект', h('button.btn.pickup', { onclick: () => projectBox(st.spec?.type) }, st.spec ? where(st.spec) : 'Открыть проект')),
+  const s = st.cur, spent = $('usage').textContent;
+  box(h('h2', {}, 'Параметры'), h('label', {}, 'Модель', h('button.btn.pickup', { onclick: $('model').onclick }, c.model ? modelName(c.model) : 'Выбрать модель')), !s && h('label', {}, 'Проект', h('button.btn.pickup', { onclick: () => projectBox(st.spec?.type) }, st.spec ? where(st.spec) : 'Открыть проект')),
     row('Права агента', MODES, c.mode, async (v) => { $('mode').value = v; await $('mode').onchange(); if (dlg.open || v === 'auto') optsBox(); }), row('Глубина размышлений', EFFORT, c.effort || '', (v) => setChoice({ effort: v })),
-    h('.foot', {}, closeBtn('Готово')));
+    spent && h('p', {}, `${spent}. ${$('usage').title}.`), h('.foot', {}, s && h('button.btn', { onclick: guard(() => removeSession(s)) }, 'Удалить сессию'), h('button.btn.main', { onclick: () => dlg.close() }, 'Готово')));
 }
 function modelsBox() {
   const linked = (p) => p.hasKey || (p.id === 'custom' && !!p.url), on = st.providers.filter(linked), rest = st.providers.filter((p) => !linked(p));
@@ -440,10 +441,10 @@ for (const [id, ic, t, fn] of [['new', 'plus', 'Новая сессия', newSes
 const fold = (on) => { document.body.classList.toggle('wide', on); localStorage.wide = document.body.classList.contains('wide') ? 1 : ''; };
 fold(!!localStorage.wide);
 $('mark').innerHTML = robot(); $('fold').innerHTML = $('menu').innerHTML = icon('side'); $('find-i').innerHTML = icon('search'); $('fold').onclick = () => fold(true);
-$('menu').onclick = (e) => { e.stopPropagation(); if (innerWidth <= 720) $('side').classList.toggle('on'); else fold(false); };
+$('menu').onclick = (e) => { e.stopPropagation(); if (narrow()) $('side').classList.toggle('on'); else fold(false); };
 addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || dlg.open || e.target.closest?.('.xterm, .cm-editor')) return;
-  if (e.code === 'KeyK') { e.preventDefault(); if (innerWidth > 720) fold(false); $('find').focus(); }
+  if (e.code === 'KeyK') { e.preventDefault(); if (!narrow()) fold(false); $('find').focus(); }
   if (e.code === 'KeyB') { e.preventDefault(); fold(); }
 });
 if (localStorage.panel) $('panel').style.setProperty('--panel', localStorage.panel);
@@ -460,7 +461,7 @@ $('mode').onchange = guard(async () => {
   await setChoice({ mode });
 });
 $('effort').onchange = guard(() => setChoice({ effort: $('effort').value }));
-$('opts').onclick = optsBox; $('sub').onclick = () => projectBox(st.spec?.type); $('new2').innerHTML = icon('plus'); $('new2').onclick = newSession;
+$('opts').onclick = optsBox; $('sub').onclick = () => (st.cur ? optsBox() : projectBox(st.spec?.type)); $('new2').innerHTML = icon('plus'); $('new2').onclick = newSession;
 $('project').onclick = () => projectBox(st.spec?.type); $('model').onclick = () => (st.providers.some((p) => p.ready && p.id !== 'ollama') ? modelBox() : modelsBox());
 $('composer').onsubmit = (e) => { e.preventDefault(); guard(submit)(); };
 $('input').oninput = grow;
@@ -470,6 +471,25 @@ $('find').oninput = () => { clearTimeout(findTimer); findTimer = setTimeout(guar
 DOMPurify.addHook('afterSanitizeAttributes', (n) => { if (n.tagName === 'A') { n.target = '_blank'; n.rel = 'noopener noreferrer'; } });
 addEventListener('beforeunload', (e) => { if (file?.dirty) e.preventDefault(); });
 for (const [t, data] of [['Esc', '\x1b'], ['Tab', '\t'], ['Ctrl C', '\x03'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C']]) $('keys').append(h('button', { onpointerdown: (e) => e.preventDefault(), onclick: () => { if (term?.id) rpc('term.write', { id: term.id, data }).catch(() => {}); } }, t));
+// Телефон: в чате поле ввода свёрнуто в строку и раскрывается по нажатию.
+const wide = (on) => $('composer').classList.toggle('full', on);
+$('input').addEventListener('focus', () => { wide(true); if (near()) requestAnimationFrame(() => { $('log').scrollTop = 1e9; }); });
+$('log').addEventListener('pointerdown', () => { if (narrow() && !$('input').value.trim()) { wide(false); $('input').blur(); } });
+// Жесты: окно закрывается движением вниз, меню движением влево.
+function swipe(el, axis, sign, ok, done) {
+  let from = null, by = 0;
+  el.addEventListener('touchstart', (e) => { const t = e.touches[0]; from = narrow() && e.touches.length === 1 && ok(e) ? [t.clientX, t.clientY] : null; by = 0; }, { passive: true });
+  el.addEventListener('touchmove', (e) => {
+    if (!from) return;
+    const t = e.touches[0], d = [t.clientX - from[0], t.clientY - from[1]], main = d[axis] * sign, side = Math.abs(d[1 - axis]);
+    if (!by && (main < 8 || side > main)) { if (Math.max(Math.abs(main), side) > 8) from = null; return; }
+    by = Math.max(1, main); el.style.transition = 'none'; el.style.transform = axis ? `translateY(${by}px)` : `translateX(${-by}px)`;
+  }, { passive: true });
+  const end = () => { if (by > 80) done(); if (by) { el.style.transition = by > 80 ? 'none' : 'transform .18s ease-out'; el.style.transform = ''; } from = null; by = 0; };
+  el.addEventListener('touchend', end); el.addEventListener('touchcancel', () => { by = Math.min(by, 1); end(); });
+}
+swipe(dlg, 1, 1, (e) => dlg.scrollTop <= 0 && !e.target.closest('.pick, textarea, select'), () => dlg.close());
+swipe($('side'), 0, -1, () => true, () => { $('side').className = ''; });
 // Высота без экранной клавиатуры: iOS сам страницу не сжимает.
 if (touch && window.visualViewport) {
   const vv = visualViewport, top = {};

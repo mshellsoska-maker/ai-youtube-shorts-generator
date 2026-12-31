@@ -144,34 +144,38 @@ dialog :is(input,select,textarea):focus-visible{outline-offset:-1px}
 @media(hover:none){.s .x{opacity:1}}
 @media(pointer:coarse){input,textarea,select,.cm-editor,.xterm-helper-textarea{font-size:16px!important}}
 
-@media(max-width:720px){
+@media (max-width:720px),(pointer:coarse) and (max-height:500px){
 :root{--col:16px;--nav:calc(60px + env(safe-area-inset-bottom,0px))}
 body{grid-template-columns:minmax(0,1fr)}
 main{padding-top:env(safe-area-inset-top,0px);padding-bottom:var(--nav)}
 main>header,.wide main>header{padding:0 8px}
 #menu,#new2{display:flex!important;padding:11px}#menu svg,#new2 svg{width:22px;height:22px}#fold{display:none}
-#head{text-align:center}h1{line-height:1.3}#sub{display:block!important;margin:auto;max-width:100%;padding:0 10px;color:var(--dim);font-size:13px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#sub:disabled{opacity:1}#sub:not(:disabled)::after{content:"";display:inline-block;width:5px;height:5px;margin:0 0 3px 7px;border:solid;border-width:0 1.5px 1.5px 0;rotate:45deg}
+#head{text-align:center}h1{line-height:1.3}#sub{display:block!important;margin:auto;max-width:100%;padding:0 10px;color:var(--dim);font-size:13px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#sub::after{content:"";display:inline-block;width:5px;height:5px;margin:0 0 3px 7px;border:solid;border-width:0 1.5px 1.5px 0;rotate:45deg}
 
 /* Вкладки внизу, под большим пальцем */
 #tabs{position:fixed;inset:auto 0 0;border-top:1px solid var(--line);height:var(--nav);padding:5px 8px env(safe-area-inset-bottom,0px);background:var(--back);z-index:3;gap:0}
 #tabs button{flex:1;flex-direction:column;justify-content:center;gap:2px;padding:0;font-size:13px;line-height:1.3;border-radius:12px}#tabs span+span{display:block}#tabs .chat{display:flex!important}
-#tabs button.on,#tabs button:hover:not(:disabled){background:none}#tabs svg{width:22px;height:22px}#tabs button.on svg{color:#82aeff}
+#tabs button.on,#tabs button:hover:not(:disabled){background:none}#tabs svg{width:22px;height:22px}#tabs button.on svg{color:#82aeff}#tabs button{position:relative}#tabs.wait .chat:not(.on)::after{content:"";position:absolute;top:7px;left:calc(50% + 9px);width:9px;height:9px;border-radius:50%;background:var(--ac)}
 .kb{--nav:0px!important}.kb main{--nav:0px}.kb #tabs,.kb #ideas{display:none}.kb .hero .art{width:104px}
 
 aside,.wide aside{visibility:visible;position:fixed;inset:0 auto 0 0;width:min(320px,86vw);z-index:5;translate:-100%;padding:env(safe-area-inset-top,0px) 12px calc(12px + env(safe-area-inset-bottom,0px));transition:translate .2s ease-out}
 aside.on{translate:0;box-shadow:0 0 0 100vw #000000b8}
-aside>button,.tools button,.find{min-height:46px}.s .t{padding:10px}.s .x{padding:14px;width:auto}
+aside>button,.tools button,.find{min-height:46px}.s .t{padding:11px 10px}.s .x{display:none}
+.tools{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--line);margin:0 -12px;padding:6px 6px 0}.tools button{flex-direction:column;justify-content:center;gap:3px;padding:6px 0;font-size:13px;min-height:54px}.tools svg{width:20px;height:20px}
 
-#log{padding:8px 16px 20px}.m-user{max-width:88%;margin-top:14px}.tool summary{min-height:40px}.tool.ask .btns{display:grid;grid-template-columns:1fr 1fr}.btn{min-height:46px;padding-inline:18px;border-radius:12px}
+#log{padding:8px 16px 16px}.m-user{max-width:88%;margin-top:14px}.tool summary{min-height:40px}.tool.ask .btns{display:grid;grid-template-columns:1fr 1fr}.btn{min-height:46px;padding-inline:18px;border-radius:12px}
 .tool.ask summary{flex-wrap:wrap;row-gap:0}.icon{padding:11px}
 #composer{margin:0 10px;padding:10px}.row{flex-wrap:nowrap;padding-right:50px}.row button{min-height:42px;padding-inline:8px}.gap{flex:1 1 0}.row #send{width:42px;height:42px;padding:11px}
-#usage{height:28px;padding:5px 16px}
-.hero{gap:8px;padding-inline:4px 10px}.hero .art{width:128px}.hero h2{font-size:28px}.say{padding-bottom:20px}.hero:has(.btns){flex-wrap:wrap}.hero:has(.btns) .say{flex-basis:100%;padding:0}.hero:has(.btns) .art{margin-left:auto}
+#usage{display:none}#composer{margin-bottom:10px}
+/* В чате поле ввода занимает одну строку, пока в него не нажали */
+#chat:not(.start) #composer:not(.full){display:flex;align-items:center;padding:6px 6px 6px 10px}#chat:not(.start) #composer:not(.full) #input{flex:1;height:auto!important;padding:4px 8px}#chat:not(.start) #composer:not(.full) .row{width:42px;padding:0}#chat:not(.start) #composer:not(.full) #send{border-radius:14px}#chat:not(.start) #composer:not(.full) .row>:not(#send){display:none!important}
+.hero{gap:8px;padding-inline:4px 10px}.hero .art{width:128px}.hero h2{font-size:28px}.say{padding-bottom:20px}.hero:has(.btns){flex-wrap:wrap}.hero:has(.btns) .say{flex-basis:100%;padding:0}.hero:has(.btns) .say{padding-bottom:22px}.hero:has(.btns) .art{order:-1;width:112px}.hero:has(.btns) .btn{flex:1 0 auto}
 #ideas{padding:10px 10px 16px}#ideas button{min-height:48px;padding:8px 12px}#ideas small{display:none}
 
 /* Файлы: сначала список, затем редактор на весь экран */
 #edit{display:none}#tree{width:100%;padding:8px;border:0}#tree button{min-height:46px;font-size:16px;padding:4px 10px;gap:11px}#tree svg{width:18px;height:18px}
 .open #tree{display:none}.open #edit{display:flex}.back{display:flex!important}#filebar{padding:4px 10px 4px 4px;min-height:52px}
+#p-diff pre div{white-space:pre-wrap;overflow-wrap:anywhere;width:auto}.cm-editor .cm-content{padding-right:12px}.cm-editor{font-size:15px!important}
 #term-box{padding:10px 4px 6px 12px}#keys{display:flex!important;gap:6px;padding:6px 8px;overflow-x:auto}#keys button{flex:1 0 auto;min-width:44px;min-height:44px;padding:0 10px;background:var(--card);font-size:14px}#keys button:active{background:var(--up)}
 
 /* Окна выезжают снизу */
@@ -185,5 +189,12 @@ dialog input:not([type=checkbox]),dialog :is(select,textarea){min-height:48px}
 dialog,#panel{box-shadow:none}
 #toast{bottom:calc(var(--nav) + 16px);width:max-content;max-width:calc(100vw - 32px)}
 }
+@media (pointer:coarse) and (max-height:500px) and (min-width:560px){
+/* Телефон на боку: вкладки в шапке, вся высота отдана содержимому */
+:root{--col:max(16px,env(safe-area-inset-left,0px))}main,.kb main{padding:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)}main>header,.wide main>header{height:46px}#sub{display:none!important}#head{text-align:left}
+#tabs,.kb #tabs{display:flex;position:static;height:auto;padding:0;background:none;border:0}#tabs button{flex:none;padding:8px 14px}#tabs span+span{display:none}
+.hero .art{width:104px}.hero h2{max-width:none}.say{padding-bottom:16px}#ideas{display:grid;grid-template-columns:1fr 1fr;padding-bottom:10px}#ideas button{min-height:44px}
+dialog{width:min(560px,100%);margin-inline:auto}#toast{bottom:16px}}
 @media(max-width:385px){#model span+span{display:block}#model span:first-child{display:none!important}.hero h2{font-size:28px}.hero .art{width:120px}}
+@media(max-width:345px){.hero h2{font-size:25px}.hero .art{width:104px}#opts span:first-child{display:none!important}.row button{padding-inline:5px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
