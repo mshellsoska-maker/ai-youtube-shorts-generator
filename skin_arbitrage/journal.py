@@ -38,6 +38,12 @@ class Journal:
             "SELECT 1 FROM signals WHERE route=? AND name=? "
             "AND created > datetime('now', '-1 day')", s.route, s.name).fetchone() is not None
 
+    def old_signals(self, days):
+        """The first signal per skin and route, if it is at least `days` old."""
+        return self._run(
+            "SELECT route, name, buy, MIN(id) FROM signals GROUP BY route, name "
+            "HAVING created <= datetime('now', ?)", f"-{days} days").fetchall()
+
     def add_deal(self, route, name, buy, status="open", custom_id=None):
         """Returns the deal id, or None if custom_id was already used."""
         try:

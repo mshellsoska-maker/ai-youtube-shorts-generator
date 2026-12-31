@@ -27,6 +27,8 @@ Start command в Settings сервиса: `python -u -m skin_arbitrage.bot`.
 Подключи Volume (`/data`), переменные из `env.example` впиши в Variables. Без
 `TELEGRAM_CHAT_ID` бот на любое сообщение ответит твоим id.
 
+`/report` показывает, что стало с сигналами через 7 дней по текущим ценам (без покупок).
+
 Тесты: `python -m unittest skin_arbitrage.tests.test_arbitrage`
 
 ## Ограничения

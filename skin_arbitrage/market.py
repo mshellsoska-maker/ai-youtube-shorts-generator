@@ -63,15 +63,29 @@ def find_signals(lis, steam, cfg):
             Signal(STEAM_LIS, name, high, round(price * (1 - cfg.lis_sell_fee), 2), count),
         ):
             # A huge spread is nearly always bad data, not a gift.
-            if cfg.min_roi <= sig.roi <= cfg.max_roi:
+            if (sig.route in cfg.routes.split(",") and sig.buy <= cfg.max_price
+                    and cfg.min_roi <= sig.roi <= cfg.max_roi):
                 result.append(sig)
     return sorted(result, key=lambda s: s.roi, reverse=True)
 
 
-def scan(cfg):
+def load_prices():
     def load(url):
         response = requests.get(url, timeout=60)
         response.raise_for_status()
         return response.json()
 
-    return find_signals(load(LIS_PRICES), load(STEAM_PRICES), cfg)
+    return load(LIS_PRICES), load(STEAM_PRICES)
+
+
+def scan(cfg):
+    return find_signals(*load_prices(), cfg)
+
+
+def current_net(route, name, lis, steam, cfg):
+    """What selling `name` on this route would bring now; None if no price."""
+    if route == STEAM_LIS:
+        price = (lis.get(name) or {}).get("price")
+        return round(price * (1 - cfg.lis_sell_fee), 2) if price else None
+    price = (steam.get(name) or {}).get("last_24h")
+    return steam_net(price) if price else None

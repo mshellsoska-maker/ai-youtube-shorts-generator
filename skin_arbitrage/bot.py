@@ -9,13 +9,14 @@ from dotenv import load_dotenv
 
 from .journal import Journal
 from .lis import LisClient, LisError, LisUnknown
-from .market import LIS_STEAM, STEAM_LIS, scan
+from .market import LIS_STEAM, STEAM_LIS, current_net, load_prices, scan
 
 TITLES = {
     LIS_STEAM: "LIS → Steam (прибыль на кошельке Steam)",
     STEAM_LIS: "Steam → LIS (прибыль деньгами)",
 }
 HELP = """/scan – найти сделки сейчас
+/report – проверка без денег: что стало с сигналами через 7 дней
 /deals – открытые сделки
 /add lis_steam 12.50 Название – записать ручную покупку
 /add steam_lis 12.50 Название
@@ -34,6 +35,7 @@ class Config:
     min_count: int = 20
     max_volatility: float = 1.15
     daily_limit: float = 50
+    routes: str = STEAM_LIS  # comma-separated
     live_buy: bool = False
 
     @classmethod
@@ -48,8 +50,9 @@ class Config:
 
 
 class Bot:
-    def __init__(self, cfg, journal, lis, token, chat_id, scanner=scan):
-        self.cfg, self.journal, self.lis, self.scanner = cfg, journal, lis, scanner
+    def __init__(self, cfg, journal, lis, token, chat_id, scanner=scan, prices=load_prices):
+        self.cfg, self.journal, self.lis = cfg, journal, lis
+        self.scanner, self.prices = scanner, prices
         self.api, self.chat_id = f"https://api.telegram.org/bot{token}/", str(chat_id)
 
     def tg(self, method, **params):
@@ -149,12 +152,42 @@ class Bot:
             f"Получено: ${r['sell']:.2f}\nИтог: ${r['sell'] - r['buy']:+.2f} "
             f"({r['sell'] / r['buy'] - 1:+.1%})" for r in rows) or "Закрытых сделок ещё нет."
 
+    def report(self, days):
+        """Paper trading: value past signals at today's prices."""
+        rows = self.journal.old_signals(days)
+        if not rows:
+            return f"Сигналов старше {days} дн. пока нет."
+        lis, steam = self.prices()
+        lis = {i["name"]: i for i in lis}
+        parts = []
+        for route, title in TITLES.items():
+            group = [r for r in rows if r["route"] == route]
+            values = [(r, current_net(route, r["name"], lis, steam, self.cfg)) for r in group]
+            priced = [(r["buy"], net) for r, net in values if net is not None]
+            if not group:
+                continue
+            text = f"{title}\nСигналов старше {days} дн.: {len(group)}"
+            if priced:
+                buy, net = (sum(x) for x in zip(*priced))
+                wins = sum(n > b for b, n in priced)
+                text += (f"\nВ плюсе сейчас: {wins} из {len(priced)}\n"
+                         f"Итог, если купить все: ${net - buy:+.2f} ({net / buy - 1:+.1%})")
+            if len(priced) < len(group):
+                text += f"\nБез цены сейчас: {len(group) - len(priced)}"
+            parts.append(text)
+        return "\n\n".join(parts) + "\n\nЭто расчёт по ценам, не реальные продажи."
+
     def command(self, text):
         cmd, _, rest = text.strip().partition(" ")
         cmd = cmd.split("@")[0]
         try:
             if cmd == "/scan":
                 return None if self.send_signals(only_new=False) else "Подходящих сделок нет."
+            if cmd == "/report":
+                days = int(rest or 7)
+                if not 0 <= days <= 3650:
+                    raise ValueError
+                return self.report(days)
             if cmd == "/deals":
                 return self.deals()
             if cmd == "/stats":

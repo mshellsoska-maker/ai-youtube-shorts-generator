@@ -49,10 +49,17 @@ class MarketTest(unittest.TestCase):
     def test_both_routes(self):
         lis = [{"name": n, "price": 10, "count": 50} for n in ("A", "B", "C", "Sticker | D")]
         prices = {"A": steam(13.8), "B": steam(8), "C": steam(10), "Sticker | D": steam(13.8)}
-        found = {(s.route, s.name): s for s in find_signals(lis, prices, Config(lis_sell_fee=0.10))}
+        found = {(s.route, s.name): s for s in find_signals(lis, prices, Config(
+            lis_sell_fee=0.10, routes="steam_lis,lis_steam"))}
         self.assertEqual(set(found), {(LIS_STEAM, "A"), (STEAM_LIS, "B")})
         self.assertAlmostEqual(found[LIS_STEAM, "A"].profit, 2)
         self.assertAlmostEqual(found[STEAM_LIS, "B"].profit, 1)
+
+    def test_route_and_budget_filter(self):
+        lis = [{"name": n, "price": 10, "count": 50} for n in ("A", "B")]
+        prices = {"A": steam(13.8), "B": steam(7)}
+        self.assertEqual([s.name for s in find_signals(lis, prices, Config())], ["B"])
+        self.assertEqual(find_signals(lis, prices, Config(max_price=6)), [])
 
     def test_volatile_price_skipped(self):
         prices = {"A": {**steam(13.8), "last_30d": 20}}
@@ -100,6 +107,19 @@ class ChatTest(unittest.TestCase):
         self.assertIn("+2.50", bot.command("/stats"))
         for bad in ("/add x 1 y", "/sold", "/add steam_lis nan y"):
             self.assertIn("Не понял", bot.command(bad))
+
+    def test_paper_report(self):
+        bot = make(None)
+        for name, buy in (("A", 5), ("A", 1), ("B", 10), ("Gone", 3)):
+            bot.journal.add_signal(Signal(STEAM_LIS, name, buy, 0, 50))
+        self.assertIn("пока нет", bot.command("/report"))
+        bot.journal._run("UPDATE signals SET created = datetime('now', '-8 days') WHERE route=?",
+                         STEAM_LIS)
+        bot.prices = lambda: ([{"name": n, "price": 10} for n in "AB"], {})
+        text = bot.command("/report")
+        for part in ("дн.: 3", "1 из 2", "$+1.00", "Без цены сейчас: 1"):
+            self.assertIn(part, text)
+        self.assertIn("Не понял", bot.command("/report x"))
 
     def test_strangers_ignored(self):
         bot = make(None)
