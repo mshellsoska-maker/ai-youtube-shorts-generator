@@ -109,6 +109,14 @@ class ChatTest(unittest.TestCase):
         bot.handle({"message": {"chat": {"id": 1}, "from": {"id": 1}, "text": "/stats"}})
         self.assertEqual(bot.calls[0][0], "sendMessage")
 
+    def test_first_launch_only_reveals_senders_own_id(self):
+        bot = make(None)
+        bot.chat_id = ""
+        bot.handle({"message": {"chat": {"id": 5, "type": "private"}, "from": {"id": 5},
+                                "text": "/stats"}})
+        self.assertEqual(len(bot.calls), 1)
+        self.assertIn("5", bot.calls[0][1]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

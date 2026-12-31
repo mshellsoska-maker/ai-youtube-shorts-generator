@@ -186,6 +186,10 @@ class Bot:
         query = update.get("callback_query")
         message = query.get("message") if query else update.get("message")
         sender = (query or message or {}).get("from", {}).get("id")
+        if not self.chat_id:  # first launch: tell the owner which id to configure
+            if message and message["chat"]["type"] == "private":
+                self.tg("sendMessage", chat_id=sender, text=f"Твой TELEGRAM_CHAT_ID: {sender}")
+            return
         # Only the owner, in the private chat with the bot.
         if not message or {str(message["chat"]["id"]), str(sender)} != {self.chat_id}:
             return
@@ -204,7 +208,7 @@ class Bot:
         offset, next_scan = 0, 0
         while True:
             try:
-                if time.time() >= next_scan:
+                if self.chat_id and time.time() >= next_scan:
                     next_scan = time.time() + interval
                     self.send_signals(only_new=True)
                 for update in self.tg("getUpdates", offset=offset, timeout=50):
@@ -220,8 +224,11 @@ def main():
     env = os.environ
     key = env.get("LIS_API_KEY")
     lis = key and LisClient(key, env.get("STEAM_PARTNER", ""), env.get("STEAM_TRADE_TOKEN", ""))
-    Bot(Config.from_env(), Journal(env.get("ARB_DB", "skin_arbitrage.db")), lis,
-        env["TELEGRAM_BOT_TOKEN"], env["TELEGRAM_CHAT_ID"],
+    # Railway sets RAILWAY_VOLUME_MOUNT_PATH when a volume is attached.
+    db = env.get("ARB_DB") or os.path.join(
+        env.get("RAILWAY_VOLUME_MOUNT_PATH", ""), "skin_arbitrage.db")
+    Bot(Config.from_env(), Journal(db), lis,
+        env["TELEGRAM_BOT_TOKEN"].strip(), env.get("TELEGRAM_CHAT_ID", "").strip(),
         ).run(int(env.get("SCAN_INTERVAL", 1800)))
 
 
