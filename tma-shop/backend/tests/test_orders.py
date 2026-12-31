@@ -365,7 +365,7 @@ async def test_statistics_split_by_method(shop: Shop) -> None:
     assert (report["revenue"], report["profit"], report["orders"]) == ("8.28", "1.38", 2)
     assert {m["gateway"]: m["amount"] for m in report["methods"]} == {"crypto": "5.76", "stars": "2.52"}
     await shop.press(ADMIN, "stats:day")
-    assert "$8.28" in shop.tg.texts(ADMIN)[-1]
+    assert "$8,28" in shop.tg.texts(ADMIN)[-1]
 
 
 @pytest.mark.parametrize("text", ["/start", "/paysupport", "/terms"])
@@ -373,7 +373,7 @@ async def test_bot_commands_answer(shop: Shop, text: str) -> None:
     await shop.say(BOB, text)
     assert shop.tg.texts(BOB)
     await shop.say(BOB, "/admin")
-    assert not any("Админ-панель" in t for t in shop.tg.texts(BOB))
+    assert not any("Управление магазином" in t for t in shop.tg.texts(BOB))
     await shop.say(ADMIN, "/markup 33,5")
     await shop.say(ADMIN, "/admin")
-    assert "33.5%" in shop.tg.texts(ADMIN)[-1]
+    assert "33,5%" in shop.tg.texts(ADMIN)[-1]

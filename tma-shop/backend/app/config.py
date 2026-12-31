@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     provider_giftcards: str = "mock"
     provider_otp: str = "mock"
     mock_manual_autocomplete_seconds: int = Field(default=0, ge=0)
+    # MockProvider issues fake codes, so customers cannot buy them. Admins can, to try the shop out.
+    allow_mock_sales: bool = False
 
     # --- Misc ---
     seed_on_start: bool = True
@@ -73,6 +75,11 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [int(part) for part in value.replace(";", ",").split(",") if part.strip()]
         return value
+
+    @field_validator("bot_token", "crypto_pay_token", "support_contact")
+    @classmethod
+    def _strip_spaces(cls, value: str | None) -> str | None:
+        return value.strip() if value else value  # pasted from a phone with a space or a line break
 
     @field_validator("cors_origins", "crypto_pay_assets", mode="before")
     @classmethod

@@ -1,17 +1,16 @@
 from __future__ import annotations
 
-import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import Admin, Ctx, Session, get_admin
-from app.errors import ConflictError, DomainError, NotFoundError
+from app.errors import ConflictError, NotFoundError
 from app.fulfillment.base import Delivery
-from app.models import Category, FulfillmentType, Order, OrderStatus, Product, ProductVariant, StockItem
+from app.models import Category, Order, OrderStatus, Product, ProductVariant
 from app.schemas import (
     AdminOrderOut,
     AdminProductOut,
@@ -26,6 +25,7 @@ from app.schemas import (
     VariantCreateIn,
     VariantPatchIn,
 )  # fmt: skip
+from app.services import goods
 from app.services.app_settings import get_markup, set_markup
 from app.services.catalog import SyncReport, refresh_search_text
 from app.services.stats import revenue_report
@@ -108,10 +108,7 @@ async def list_products(ctx: Ctx, session: Session, category: str | None = None)
         statement = statement.where(Category.slug == category)
     products = list(await session.scalars(statement))
     prices = await ctx.catalog.price_all(session, products)
-    rows = await session.execute(
-        select(StockItem.variant_id, func.count()).where(StockItem.order_id.is_(None)).group_by(StockItem.variant_id)
-    )
-    stock = {variant_id: count for variant_id, count in rows}
+    stock = await goods.stock_levels(session)
     return [
         AdminProductOut(
             id=p.id,
@@ -132,7 +129,7 @@ async def list_products(ctx: Ctx, session: Session, category: str | None = None)
                     fulfillment_type=v.fulfillment_type,
                     is_active=v.is_active,
                     is_available=v.is_available,
-                    stock=stock.get(v.id, 0) if _uses_stock(v) else None,
+                    stock=stock.get(v.id, 0) if goods.sells_keys(v) else None,
                 )
                 for v in p.variants
             ],
@@ -143,16 +140,7 @@ async def list_products(ctx: Ctx, session: Session, category: str | None = None)
 
 @router.post("/products", status_code=201)
 async def create_product(body: ProductCreateIn, session: Session) -> dict[str, int]:
-    category = await session.scalar(select(Category).where(Category.slug == body.category))
-    if category is None:
-        raise NotFoundError("Категория не найдена")
-    if await session.scalar(select(Product.id).where(Product.slug == body.slug)):
-        raise ConflictError("Товар с таким адресом уже есть")
-    product = Product(category_id=category.id, **body.model_dump(exclude={"category"}))
-    refresh_search_text(product)
-    session.add(product)
-    await session.commit()
-    return {"id": product.id}
+    return {"id": (await goods.create_product(session, body)).id}
 
 
 @router.patch("/products/{product_id}", status_code=204)
@@ -168,17 +156,7 @@ async def patch_product(product_id: int, body: ProductPatchIn, session: Session)
 
 @router.post("/products/{product_id}/variants", status_code=201)
 async def create_variant(product_id: int, body: VariantCreateIn, session: Session) -> dict[str, int]:
-    product = await _get(session, Product, product_id)
-    variant = ProductVariant(
-        product_id=product.id,
-        provider="stock",
-        sku=f"custom:{uuid.uuid4().hex}",
-        attributes={},
-        **body.model_dump(),
-    )
-    session.add(variant)
-    await session.commit()
-    return {"id": variant.id}
+    return {"id": (await goods.create_variant(session, product_id, body)).id}
 
 
 @router.patch("/variants/{variant_id}", status_code=204)
@@ -193,23 +171,8 @@ async def patch_variant(variant_id: int, body: VariantPatchIn, session: Session)
 @router.post("/variants/{variant_id}/stock", status_code=201)
 async def add_stock(variant_id: int, body: StockIn, session: Session) -> StockOut:
     variant = await _get(session, ProductVariant, variant_id)
-    if not _uses_stock(variant):
-        raise DomainError("Ключи загружаются только для товаров со склада")
-    # A key pasted twice would be sold to two customers.
-    existing = set(await session.scalars(select(StockItem.payload).where(StockItem.variant_id == variant_id)))
-    fresh = [key for key in dict.fromkeys(body.keys) if key and key not in existing]
-    session.add_all(StockItem(variant_id=variant_id, payload=key) for key in fresh)
-    await session.commit()
-    available = await session.scalar(
-        select(func.count())
-        .select_from(StockItem)
-        .where(StockItem.variant_id == variant_id, StockItem.order_id.is_(None))
-    )
-    return StockOut(added=len(fresh), available=available or 0)
-
-
-def _uses_stock(variant: ProductVariant) -> bool:
-    return variant.provider == "stock" and variant.fulfillment_type is FulfillmentType.AUTO
+    added, available = await goods.add_keys(session, variant, body.keys)
+    return StockOut(added=added, available=available)
 
 
 async def _get[T: (Product, ProductVariant)](session: AsyncSession, model: type[T], object_id: int) -> T:

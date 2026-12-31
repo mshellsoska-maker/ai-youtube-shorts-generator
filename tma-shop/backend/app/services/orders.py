@@ -83,7 +83,15 @@ class OrderService:
 
     # ------------------------------------------------------------------ customer actions
 
-    async def create(self, user_id: int, variant_id: int, input_data: dict[str, str]) -> Order:
+    def can_sell(self, provider: str, user_id: int) -> bool:
+        """Fake codes of MockProvider must never reach a paying customer."""
+        return provider != "mock" or self._settings.allow_mock_sales or user_id in self._settings.admin_ids
+
+    async def create(
+        self, user_id: int, variant_id: int, input_data: dict[str, str], checkout_message_id: int | None = None
+    ) -> Order:
+        if await self._kv.hit(f"rate:orders:{user_id}", 60) > 10:
+            raise DomainError("Слишком много заказов подряд, подождите минуту", "too_many_orders", 429)
         async with self._sessions() as session:
             variant = await session.scalar(
                 select(ProductVariant)
@@ -100,6 +108,8 @@ class OrderService:
             )
             if variant is None:
                 raise NotFoundError("Товар больше не продаётся")
+            if not self.can_sell(variant.provider, user_id):
+                raise ConflictError("Этот товар скоро появится в продаже", "coming_soon")
             if await self._catalog.out_of_stock(session, [variant]):
                 raise ConflictError("Товар закончился", "out_of_stock")
             product = variant.product
@@ -121,6 +131,7 @@ class OrderService:
                 currency=self._settings.base_currency,
                 input_data=validate_input(variant.input_fields, input_data),
                 expires_at=utcnow() + timedelta(minutes=self._settings.order_ttl_minutes),
+                checkout_message_id=checkout_message_id,
             )
             session.add(order)
             await session.commit()
@@ -133,7 +144,7 @@ class OrderService:
         return order
 
     async def pay(self, user_id: int, order_id: int, method: str, asset: str | None) -> Payment:
-        gateway = self._gateways.get_available(method)
+        gateway = self._gateways.get_available(method, admin=user_id in self._settings.admin_ids)
         if gateway.assets:
             asset = asset or gateway.assets[0]
             if asset not in gateway.assets:
@@ -179,6 +190,21 @@ class OrderService:
         if start.paid:
             self._spawn(self.fulfill(order_id))
         return payment
+
+    async def attach_checkout(self, order_id: int, message_id: int) -> None:
+        """Remember which message of the bot shows the payment buttons of this order."""
+        async with self._sessions.begin() as session:
+            await self._transition(session, order_id, (OrderStatus.PENDING_PAYMENT,), checkout_message_id=message_id)
+
+    async def check(self, user_id: int, order_id: int) -> Order:
+        """«Я оплатил»: ask the payment system right now instead of waiting for its webhook."""
+        async with self._sessions() as session:
+            order = await self.get_for_user(session, user_id, order_id)
+            if order.status in (OrderStatus.PENDING_PAYMENT, OrderStatus.CANCELLED):
+                if await self._kv.hit(f"rate:check:{order_id}", 10) <= 5:
+                    await self.poll_order_payments(order_id)
+                await session.refresh(order)
+        return order
 
     async def cancel(self, user_id: int, order_id: int) -> None:
         async with self._sessions() as session:
@@ -343,6 +369,8 @@ class OrderService:
             if not await self._transition(session, order_id, (OrderStatus.PAID,), status=OrderStatus.PROCESSING):
                 return
         self._spawn(self._notifier.order_paid(order))
+        order.status = OrderStatus.PROCESSING
+        await self._notifier.order_started(order)
         try:
             result = await self._providers.get(order.provider).create_order(self._request(order))
         except Exception as exc:
@@ -364,6 +392,7 @@ class OrderService:
             if result.rowcount == 0:  # type: ignore[attr-defined]
                 return
         await self._notifier.manual_order(order)
+        await self._notifier.order_started(order)
         if order.provider == "mock" and self._settings.mock_manual_autocomplete_seconds > 0:
             simulated = await self._providers.get("mock").create_order(self._request(order))
             await self._apply_result(order.id, simulated)
@@ -391,7 +420,11 @@ class OrderService:
                 if result.delivery:
                     values["delivery"] = result.delivery.dump()
                 async with self._sessions.begin() as session:
-                    await self._transition(session, order_id, OPEN, status=OrderStatus.PROCESSING, **values)
+                    order = await session.get_one(Order, order_id)
+                    is_news = result.delivery is not None and order.delivery != result.delivery.dump()
+                    changed = await self._transition(session, order_id, OPEN, status=OrderStatus.PROCESSING, **values)
+                if changed and is_news and result.delivery:
+                    await self._notifier.order_progress(order, result.delivery)
             case ProviderState.FAILED:
                 await self._hand_over(order_id, result.error or "Поставщик отклонил заказ")
             case ProviderState.EXPIRED:
@@ -408,6 +441,7 @@ class OrderService:
             async with self._sessions() as session:
                 order = await session.get_one(Order, order_id)
             await self._notifier.manual_order(order)
+            await self._notifier.order_started(order)
 
     async def take(self, order_id: int, admin_id: int) -> Order:
         async with self._sessions.begin() as session:
@@ -493,6 +527,14 @@ class OrderService:
         await self._notifier.order_refunded(order, target, reason)
         return target
 
+    async def refunded_to(self, order: Order) -> RefundTarget | None:
+        if order.status is not OrderStatus.REFUNDED:
+            return None
+        key = BalanceTransaction.idempotency_key == f"refund:order:{order.id}"
+        async with self._sessions() as session:
+            credited = await session.scalar(select(BalanceTransaction.id).where(key))
+        return RefundTarget.BALANCE if credited else RefundTarget.ORIGINAL
+
     # ------------------------------------------------------------------ background jobs
 
     async def run_due_jobs(self) -> None:
@@ -529,7 +571,7 @@ class OrderService:
             if await self._kv.hit(f"poll:{payment.id}", 30) == 1 or payment.order_id in expired:
                 await self._guard(self.poll_payment(payment))
         for order_id in expired:
-            await self._guard(self._cancel_pending(order_id))
+            await self._guard(self._expire(order_id))
         for order_id in unfulfilled:
             await self._guard(self.fulfill(order_id))
         for order_id in due:
@@ -537,6 +579,12 @@ class OrderService:
                 await self._guard(self.poll_provider(order_id))
         for order_id in stuck:
             await self._guard(self._hand_over(order_id, "Выдача прервалась. Проверьте заказ у поставщика."))
+
+    async def _expire(self, order_id: int) -> None:
+        if await self._cancel_pending(order_id):
+            async with self._sessions() as session:
+                order = await session.get_one(Order, order_id)
+            await self._notifier.order_expired(order)
 
     async def _claim_check(self, order_id: int) -> bool:
         now = utcnow()
@@ -606,7 +654,7 @@ class OrderService:
 
     async def _reward_referrer(self, session: AsyncSession, order: Order) -> tuple[int, Decimal] | None:
         """Paid on completion, not on payment. Orders paid from the balance earn nothing: that money is a bonus."""
-        if order.payment_method == "balance" or self._settings.referral_percent <= 0:
+        if order.payment_method in ("balance", "test") or self._settings.referral_percent <= 0:
             return None
         referrer_id = await session.scalar(select(User.referrer_id).where(User.id == order.user_id))
         reward = (order.amount * self._settings.referral_percent / 100).quantize(Decimal("0.0001"), ROUND_DOWN)

@@ -35,7 +35,7 @@ async def revenue_report(session: AsyncSession, period: str, timezone: str) -> R
     if period == "month":
         since = since.replace(day=1)
     since = since.astimezone(UTC)
-    paid = (Payment.status == PaymentStatus.PAID, Payment.paid_at >= since)
+    paid = (Payment.status == PaymentStatus.PAID, Payment.paid_at >= since, Payment.gateway != "test")
     rows = await session.execute(
         select(
             Payment.gateway,

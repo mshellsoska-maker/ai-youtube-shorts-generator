@@ -159,6 +159,8 @@ class Order(Base):
     needs_admin: Mapped[bool] = mapped_column(default=False)
     admin_id: Mapped[int | None] = mapped_column(BigInteger)
     error: Mapped[str | None] = mapped_column(Text)
+    # The bot's message with the payment buttons: it turns into the state of the order after payment.
+    checkout_message_id: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
     paid_at: Mapped[datetime | None] = mapped_column(UTCDateTime)

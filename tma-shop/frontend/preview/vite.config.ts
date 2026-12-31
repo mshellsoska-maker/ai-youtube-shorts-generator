@@ -4,6 +4,9 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 
+/** `app` is the mock-up of the Mini App, `pictures` draws the pictures of the bot. */
+const PAGE = process.env.PAGE ?? 'app';
+
 /** The demo catalogue needs a dozen flags out of 250: they travel inside the page. */
 const demoFlags: Plugin = {
   name: 'demo-flags',
@@ -14,7 +17,7 @@ const demoFlags: Plugin = {
   },
 };
 
-/** One self-contained app.html: it opens from a disk, a chat or any page that shows files. */
+/** One self-contained page: it opens from a disk, a chat or any page that shows files. */
 const singleFile: Plugin = {
   name: 'single-file',
   enforce: 'post',
@@ -31,7 +34,7 @@ const singleFile: Plugin = {
     }
     // Nothing is left to preload once everything is in one file.
     script = script.replace(/__VITE_PRELOAD__\w*/g, 'void 0');
-    page.fileName = 'app.html';
+    page.fileName = `${PAGE}.html`;
     page.source = String(page.source)
       .replace(/\s*<(script type="module"|link rel="stylesheet")[^>]*>(<\/script>)?/g, '')
       .replace('</head>', () => `<style>${styles}</style></head>`)
@@ -46,11 +49,11 @@ export default defineConfig({
   plugins: [demoFlags, react(), tailwindcss(), singleFile],
   build: {
     outDir: 'preview-dist',
-    emptyOutDir: true,
+    emptyOutDir: PAGE === 'app',
     assetsInlineLimit: Number.MAX_SAFE_INTEGER,
     chunkSizeWarningLimit: 2000,
     rolldownOptions: {
-      input: fileURLToPath(new URL('app.html', import.meta.url)),
+      input: fileURLToPath(new URL(`${PAGE}.html`, import.meta.url)),
       output: { codeSplitting: false },
     },
   },

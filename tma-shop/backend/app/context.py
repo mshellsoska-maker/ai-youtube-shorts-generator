@@ -12,6 +12,7 @@ from aiogram import Bot
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.bot.pictures import Pictures
 from app.config import Settings
 from app.db import create_engine, create_session_factory
 from app.fulfillment.registry import ProviderRegistry
@@ -38,6 +39,7 @@ class AppContext:
         self.gateways = GatewayRegistry(settings, bot, self.http, self.rates)
         self.providers = ProviderRegistry(settings, self.sessions)
         self.notifier = Notifier(settings, bot)
+        self.pictures = Pictures(bot, self.kv, settings.report_timezone)
         self.catalog = CatalogService(settings, self.sessions, self.providers, self.rates)
         self.orders = OrderService(
             settings,

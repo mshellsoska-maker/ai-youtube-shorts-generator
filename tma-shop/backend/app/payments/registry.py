@@ -8,6 +8,7 @@ from app.errors import DomainError
 from app.payments.balance import BalanceGateway
 from app.payments.base import GatewayStatus, PaymentGateway
 from app.payments.crypto_pay import CryptoPayGateway
+from app.payments.dry_run import DryRunGateway
 from app.payments.placeholders import SbpGateway, TonConnectGateway
 from app.payments.stars import StarsGateway
 from app.services.rates import RatesService
@@ -22,6 +23,7 @@ class GatewayRegistry:
             BalanceGateway(),
             SbpGateway(settings.enable_sbp),
             TonConnectGateway(settings.enable_ton_connect),
+            DryRunGateway(),
         ]
         self._gateways = {gateway.code: gateway for gateway in gateways}
 
@@ -32,8 +34,10 @@ class GatewayRegistry:
         """Any known gateway, even a disabled one: old payments still have to be checked and refunded."""
         return self._gateways[code]
 
-    def get_available(self, code: str) -> PaymentGateway:
+    def get_available(self, code: str, admin: bool = False) -> PaymentGateway:
         gateway = self._gateways.get(code)
+        if gateway is not None and admin and isinstance(gateway, DryRunGateway):
+            return gateway
         if gateway is None or gateway.status is not GatewayStatus.AVAILABLE:
             raise DomainError("Способ оплаты недоступен", "gateway_unavailable")
         return gateway

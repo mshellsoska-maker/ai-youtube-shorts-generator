@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 
 from app.api.deps import Ctx, CurrentUser, Session, get_current_user
 from app.errors import NotFoundError
-from app.models import BalanceTransaction, Category, FulfillmentType, Order, OrderStatus, PaymentStatus
+from app.models import Category, FulfillmentType, Order, PaymentStatus
 from app.schemas import (
     CategoryOut,
     DeliveryOut,
@@ -123,25 +123,18 @@ async def payment_methods(ctx: Ctx) -> list[PaymentMethodOut]:
 
 
 async def _detail(ctx: Ctx, order: Order) -> OrderDetailOut:
-    refunded_to: Literal["original", "balance"] | None = None
-    if order.status is OrderStatus.REFUNDED:
-        key = BalanceTransaction.idempotency_key == f"refund:order:{order.id}"
-        async with ctx.sessions() as session:
-            credited = await session.scalar(select(BalanceTransaction.id).where(key))
-        refunded_to = "balance" if credited else "original"
+    refunded_to = await ctx.orders.refunded_to(order)
     return OrderDetailOut(
         **OrderOut.model_validate(order).model_dump(),
         price=PriceOut.model_validate(ctx.rates.quote(order.amount, await ctx.rates.get())),
         input_data=order.input_data,
         delivery=DeliveryOut.model_validate(order.delivery) if order.delivery else None,
-        refunded_to=refunded_to,
+        refunded_to=refunded_to.value if refunded_to else None,
     )
 
 
 @router.post("/orders", status_code=201)
 async def create_order(body: OrderCreateIn, ctx: Ctx, user: CurrentUser) -> OrderDetailOut:
-    if await ctx.kv.hit(f"rate:orders:{user.id}", 60) > 10:
-        raise HTTPException(429, "Слишком много заказов подряд, подождите минуту")
     return await _detail(ctx, await ctx.orders.create(user.id, body.variant_id, body.input))
 
 
@@ -171,14 +164,8 @@ async def pay(order_id: int, body: PayIn, ctx: Ctx, user: CurrentUser) -> PayOut
 
 
 @router.post("/orders/{order_id}/check")
-async def check_payment(order_id: int, ctx: Ctx, session: Session, user: CurrentUser) -> OrderDetailOut:
-    """«Я оплатил»: ask the payment system right now instead of waiting for its webhook."""
-    order = await ctx.orders.get_for_user(session, user.id, order_id)
-    if order.status in (OrderStatus.PENDING_PAYMENT, OrderStatus.CANCELLED):
-        if await ctx.kv.hit(f"rate:check:{order_id}", 10) <= 5:
-            await ctx.orders.poll_order_payments(order_id)
-        await session.refresh(order)
-    return await _detail(ctx, order)
+async def check_payment(order_id: int, ctx: Ctx, user: CurrentUser) -> OrderDetailOut:
+    return await _detail(ctx, await ctx.orders.check(user.id, order_id))
 
 
 @router.post("/orders/{order_id}/cancel", status_code=204)
