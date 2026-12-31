@@ -32,7 +32,7 @@ if (location.hash) { sessionStorage.verf = token; history.replaceState(null, '',
 let sock, seq = 0, opened = false; const calls = new Map();
 function connect() {
   sock = new WebSocket(`ws://${location.host}/`, ['verf', `t.${token}`]);
-  sock.onopen = () => { opened = true; guard(boot)(); };
+  sock.onopen = () => { if (!opened) { document.body.classList.add('boot'); setTimeout(() => document.body.classList.remove('boot'), 1400); } opened = true; guard(boot)(); };
   sock.onclose = () => {
     for (const c of calls.values()) c.reject(new Error('Связь с Verf потеряна'));
     calls.clear(); term = null; $('term-box').replaceChildren();
@@ -52,7 +52,7 @@ const rpc = (method, params) => new Promise((resolve, reject) => {
 });
 
 /* Состояние */
-const st = { providers: [], recent: [], plugins: [], schedule: [], sessions: [], cur: null, spec: null, choice: { mode: 'ask', effort: '' }, busy: '', found: null };
+const st = { providers: [], recent: [], plugins: [], schedule: [], sessions: [], cur: null, spec: null, choice: { mode: 'ask', effort: '' }, busy: '', found: null, changes: new Map() };
 const EFFORT = [['', 'Обычно'], ['low', 'Быстро'], ['medium', 'Средне'], ['high', 'Глубоко'], ['xhigh', 'Очень глубоко'], ['max', 'Максимум']];
 const MODES = [['ask', 'Спрашивать обо всём'], ['edits', 'Правки без вопросов'], ['auto', 'Полный доступ']];
 const base = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
@@ -104,10 +104,11 @@ function drawSessions() {
   drawState();
   const list = st.sessions.filter((s) => !st.found || st.found.has(s.id));
   const mid = new Date().setHours(0, 0, 0, 0), day = (t) => (t >= mid ? 'Сегодня' : t >= mid - 864e5 ? 'Вчера' : t >= mid - 6 * 864e5 ? 'На этой неделе' : 'Раньше');
+  const ago = (t) => { const m = Math.max(0, Date.now() - t) / 6e4; return m < 1 ? 'сейчас' : m < 60 ? `${Math.floor(m)} мин` : `${Math.floor(m / 60)} ч`; };
   let seen = '';
   $('sessions').replaceChildren(...(list.length ? list.flatMap((s) => [day(s.updated) !== seen && h('.day', {}, seen = day(s.updated)), h('.s' + (s.id === st.cur?.id ? '.on' : '') + (s.waiting ? '.wait' : s.running ? '.run' : ''), {},
     h('button.t', { onclick: guard(() => openSession(s.id)) }, h('b', {}, s.title), (s.waiting || s.running || s.scheduled || JSON.stringify(s.workspace) !== JSON.stringify(st.spec)) && h('small', {}, s.waiting ? 'Ждёт вашего решения' : s.running ? 'Работает' : s.scheduled ? 'По расписанию' : where(s.workspace))),
-    h('button.x', { html: icon('x'), title: 'Удалить сессию', 'aria-label': 'Удалить сессию', onclick: guard(() => removeSession(s)) }))]).filter(Boolean)
+    s.updated >= mid && h('time', {}, ago(s.updated)), h('button.x', { html: icon('x'), title: 'Удалить сессию', 'aria-label': 'Удалить сессию', onclick: guard(() => removeSession(s)) }))]).filter(Boolean)
     : [h('.none', {}, st.found ? 'Ничего не найдено' : 'Здесь появятся ваши сессии')]));
 }
 async function openSession(id) {
@@ -159,11 +160,18 @@ function mood(c) {
 }
 function drawBusy() {
   const c = st.cur, old = $('busy'); $('tabs').classList.toggle('wait', !!c?.log.some((i) => i.status === 'ask')); if (!c?.log.length) return old?.remove();
-  const [face, text] = mood(c), key = face + text;
+  const [face, text] = mood(c), sum = !c.running && face === 'happy' ? edited(c) : null, key = face + text + JSON.stringify(sum);
   if (old?.dataset.key === key && !old.nextSibling) return;
-  const el = h('.busy.' + face, { id: 'busy' }, h('span', { html: robot(face) }), text); el.dataset.key = key;
+  const el = h('.busy.' + face, { id: 'busy' }, h('span', { html: robot(face) }), text && h('span.what', {}, text),
+    sum && h('button.done', { onclick: () => { tab = 'diff'; drawPanel(); } }, h('b', {}, some(sum[0], 'файл изменён', 'файла изменено', 'файлов изменено')), h('span.num', {}, h('i', {}, `+${sum[1]}`), sum[2] > 0 && h('s', {}, `−${sum[2]}`)), h('span', { html: icon('right') }))); el.dataset.key = key;
   stick(() => { old?.remove(); $('log').append(el); });
 }
+// Что агент изменил после последнего сообщения: [файлов, строк добавлено, строк убрано].
+function edited(c) {
+  const from = c.log.findLastIndex((i) => i.kind === 'user'), done = c.log.slice(from + 1).filter((i) => i.status === 'ok' && (i.name === 'edit_file' || i.name === 'write_file'));
+  return done.length ? done.reduce((r, i) => { const [a, b] = sizeOf(i); return [r[0], r[1] + a, r[2] + b]; }, [new Set(done.map((i) => i.input.path)).size, 0, 0]) : null;
+}
+const sizeOf = (i) => (i.name === 'edit_file' ? [lines(i.input.new_text).length, lines(i.input.old_text).length] : i.name === 'write_file' ? [lines(i.input.content).length, 0] : null);
 const NAMES = { list_dir: ['folder', 'Папка'], read_file: ['file', 'Чтение'], search: ['search', 'Поиск'], edit_file: ['pen', 'Правка'], write_file: ['pen', 'Запись'], run_command: ['term', 'Команда'] };
 const STATUS = { run: 'выполняется', ask: 'ждёт решения', ok: 'готово', fail: 'ошибка', denied: 'не выполнено' };
 const langs = new Map();
@@ -221,18 +229,20 @@ function view(i) {
   }
   if (i.kind === 'thinking') return h('details.m-thinking', { id, hidden: !i.text }, h('summary', {}, 'Ход мысли'), h('div', {}, i.text));
   if (i.kind !== 'tool') return h('.m-' + i.kind, { id }, i.text);
-  const a = i.input || {}, [ic, name] = NAMES[i.name] || ['plug', 'Плагин'], n = (t) => (t ? String(t).replace(/\n$/, '').split('\n').length : 0);
-  const size = i.name === 'edit_file' ? [n(a.new_text), n(a.old_text)] : i.name === 'write_file' ? [n(a.content), 0] : null;
+  const a = i.input || {}, [ic, name] = NAMES[i.name] || ['plug', 'Плагин'], size = i.input && sizeOf(i), cmd = i.name === 'run_command';
+  // Код возврата нужен модели, человеку хватает отметки в строке.
+  const end = cmd && /\n?\((exit code (-?\d+|null)|stopped[^()]*)\)\s*$/.exec(i.output || ''), output = end ? i.output.slice(0, end.index) : i.output;
+  const state = i.status === 'ok' ? '' : i.status === 'fail' && end ? (end[2] ? `код ${end[2]}` : 'остановлено') : STATUS[i.status];
   const d = h('details.tool.' + i.status, { id, open: i.status === 'ask' || (i.name === 'run_command' && i.status === 'run') },
     i.status === 'ask' ? h('summary', {}, h('span.tile', { html: icon(ic) }), h('div', {}, h('b', {}, size ? base(a.path) : i.name === 'run_command' ? 'Выполнить команду' : i.name.replace(/^mcp__/, '')), h('small', {}, size ? `${name === 'Запись' ? 'Новый текст файла' : 'Правка'}${a.path.includes('/') ? ` в ${a.path.slice(0, a.path.lastIndexOf('/'))}` : ''}` : i.name === 'run_command' ? `в ${where(st.cur.workspace)}` : 'Плагин')), size && h('span.num', {}, h('i', {}, `+${size[0]}`), size[1] > 0 && h('s', {}, `−${size[1]}`))) :
     h('summary', {}, h('span', { html: icon(ic), style: 'display:flex' }), name, h('code', {}, a.command || (a.pattern ? `${a.pattern}  ${a.path || ''}` : a.path) || i.name.replace(/^mcp__/, '')),
-      size && h('span.num', {}, h('i', {}, `+${size[0]}`), size[1] > 0 && h('s', {}, `−${size[1]}`)), i.status !== 'ok' && i.status !== 'ask' && h('em', {}, STATUS[i.status])));
+      size && h('span.num', {}, h('i', {}, `+${size[0]}`), size[1] > 0 && h('s', {}, `−${size[1]}`)), state ? h('em', {}, state) : cmd && h('span.ok', { html: icon('check'), title: 'Команда завершилась успешно' })));
   const out = h('.out');
   if (i.name === 'edit_file') out.append(...rows(a.path, a.old_text, a.new_text));
   else if (i.name === 'write_file') out.append(...rows(a.path, '', a.content));
-  else if (i.name === 'run_command') out.append(h('pre', {}, '$ ' + a.command));
+  else if (cmd) (i.status === 'ask' || /\n/.test(a.command) || a.command.length > 34) && out.append(h('pre.cmd', {}, a.command));
   else if (i.name.startsWith('mcp__')) out.append(h('pre', {}, JSON.stringify(a, null, 2)));
-  if (i.output && !(size && i.status === 'ok')) out.append(h('pre', {}, i.output));
+  if (output && !(size && i.status === 'ok')) out.append(h('pre', {}, output));
   if (out.children.length) d.append(out);
   if (i.status === 'ask') d.append(h('.btns', {}, h('button.btn.main', { onclick: guard(() => rpc('chat.answer', { call: i.id, ok: true })) }, h('span', { html: icon('check') }), 'Разрешить'), h('button.btn', { onclick: guard(() => rpc('chat.answer', { call: i.id, ok: false })) }, 'Отклонить')));
   return d;
@@ -281,6 +291,18 @@ function grow() { const t = $('input'); t.style.height = 'auto'; t.style.height 
 let tab = '', term = null, editor = null, file = null;
 const TABS = [['files', 'folder', 'Файлы'], ['term', 'term', 'Терминал'], ['diff', 'diff', 'Изменения']], beam = h('i.beam');
 $('tabs').append(beam, ...[['', 'chat', 'Чат'], ...TABS].map(([id, ic, t]) => h('button' + (id ? '' : '.chat'), { title: t, 'aria-label': t, value: id, onclick: () => { if (id && !st.spec) return projectBox(); tab = tab === id && !narrow() ? '' : id; drawPanel(); } }, label(ic, t))));
+// Какие файлы отличаются от последнего коммита: точки в списке файлов и число на вкладке.
+async function loadChanges() {
+  const spec = st.spec, g = spec ? await rpc('git', { spec, brief: true }).catch(() => ({})) : {};
+  if (spec !== st.spec) return;
+  st.changes = new Map((g.files || []).map((f) => [f.path, f.status])); drawMarks();
+}
+function drawMarks() {
+  const n = st.changes.size, b = $('tabs').querySelector('[value=diff]'); let c = b.querySelector('.count');
+  if (!n) c?.remove(); else { if (!c) b.append(c = h('span.count')); c.textContent = n > 99 ? '99+' : n; }
+  for (const x of $('tree').querySelectorAll('button')) x.classList.toggle('changed', st.changes.has(x.title) || (x.classList.contains('dir') && [...st.changes.keys()].some((p) => p.startsWith(`${x.title}/`))));
+  light();
+}
 function light() {
   const on = $('tabs').querySelector('.on'); beam.style.opacity = on?.offsetWidth ? 1 : 0;
   if (on?.offsetWidth) { beam.style.width = `${on.offsetWidth}px`; beam.style.transform = `translateX(${on.offsetLeft}px)`; }
@@ -300,25 +322,28 @@ let changeTimer;
 function changed() {
   clearTimeout(changeTimer);
   changeTimer = setTimeout(guard(async () => {
+    loadChanges();
     if ($('tree').children.length) await drawTree();
     if (tab === 'diff') await drawDiff();
     if (file && !file.dirty) { const t = await rpc('fs.read', { spec: st.spec, path: file.path }).catch(() => null); if (t !== null && file && !file.dirty && t !== editor.state.doc.toString()) await openFile(file.path); }
   }), 250);
 }
 const openDirs = new Set(['.']);
+const kind = (n) => (/\.(json|ya?ml|toml|ini|env|conf|lock)$|^\.|^Dockerfile|^Makefile/i.test(n) ? 'braces' : /\.(md|txt|rst|log|csv)$/i.test(n) ? 'text' : /\.(png|jpe?g|gif|svg|webp|ico|avif)$/i.test(n) ? 'image' : LanguageDescription.matchFilename(languages, n) ? 'code' : 'file');
 async function drawTree() {
   const spec = st.spec;
   const build = async (dir) => {
     const items = (await rpc('fs.list', { spec, path: dir })).filter((e) => e.name !== '.git').sort((a, b) => b.dir - a.dir || a.name.localeCompare(b.name));
     return Promise.all(items.map(async (e) => {
       const p = dir === '.' ? e.name : `${dir}/${e.name}`, open = openDirs.has(p);
-      const b = h('button' + (file?.path === p ? '.on' : ''), { title: p, onclick: guard(async () => { if (!e.dir) return openFile(p); if (open) openDirs.delete(p); else openDirs.add(p); await drawTree(); }) }, label(e.dir ? 'folder' : 'file', e.name));
+      const b = h('button' + (e.dir ? '.dir' + (open ? '.down' : '') : '') + (file?.path === p ? '.on' : ''), { title: p, onclick: guard(async () => { if (!e.dir) return openFile(p); if (open) openDirs.delete(p); else openDirs.add(p); await drawTree(); }) }, e.dir && h('span.chev', { html: icon('right') }), label(e.dir ? 'folder' : kind(e.name), e.name));
       return e.dir && open ? h('div', {}, b, h('.sub', {}, await build(p).catch(() => []))) : b;
     }));
   };
   const nodes = await build('.');
   if (spec !== st.spec) return;
-  $('tree').replaceChildren(...(nodes.length ? nodes : [h('.empty', {}, 'Папка пуста')]));
+  $('tree').replaceChildren(nodes.length ? h('.list', {}, nodes) : h('.empty', {}, h('span', { html: robot('sleep') }), 'Папка пуста'));
+  drawMarks();
   if (!file) $('code').replaceChildren(h('.empty', {}, h('span', { html: robot('idle') }), 'Выберите файл слева'));
 }
 const colors = HighlightStyle.define([{ tag: [T.keyword, T.modifier], color: '#8ab4ff' }, { tag: [T.string, T.regexp], color: '#8fdcbf' }, { tag: T.comment, color: '#8a8d96', fontStyle: 'italic' }, { tag: [T.number, T.bool, T.null], color: '#f5c56b' }, { tag: [T.function(T.variableName), T.definition(T.variableName), T.typeName, T.className, T.tagName], color: '#c3b1ff' }]);
@@ -332,9 +357,9 @@ async function openFile(path) {
   editor = new EditorView({ doc: text, parent: $('code'), extensions: [keymap.of([{ key: 'Mod-s', run: () => { guard(saveFile)(); return true; } }]), basicSetup, syntaxHighlighting(colors), lang || [], narrow() ? EditorView.lineWrapping : [],
     EditorView.theme({}, { dark: true }), EditorView.updateListener.of((u) => { if (u.docChanged && !file.dirty) { file.dirty = true; fileBar(); } })] });
   fileBar(); $('p-files').className = 'open';
-  for (const b of $('tree').querySelectorAll('button')) b.className = b.title === path ? 'on' : '';
+  for (const b of $('tree').querySelectorAll('button')) b.classList.toggle('on', b.title === path);
 }
-function fileBar() { $('filebar').replaceChildren(...(file ? [h('button.icon.back', { html: icon('left'), 'aria-label': 'К списку файлов', onclick: () => { $('p-files').className = ''; } }), h('span', {}, file.path), h('button.btn' + (file.dirty ? '.main' : ''), { disabled: !file.dirty, onclick: guard(saveFile) }, file.dirty ? 'Сохранить' : 'Сохранено')] : [])); }
+function fileBar() { $('filebar').replaceChildren(...(file ? [h('button.icon.back', { html: icon('left'), 'aria-label': 'К списку файлов', onclick: () => { $('p-files').className = ''; } }), h('span.path', {}, h('b', {}, base(file.path)), h('small', {}, file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/')) : where(st.spec))), h('button.btn' + (file.dirty ? '.main' : ''), { disabled: !file.dirty, onclick: guard(saveFile) }, file.dirty ? 'Сохранить' : 'Сохранено')] : [])); }
 async function saveFile() {
   if (!file) return;
   const f = file, doc = editor.state.doc, text = doc.toString();
@@ -343,7 +368,7 @@ async function saveFile() {
 }
 async function openTerm() {
   const box = $('term-box'); box.replaceChildren();
-  const x = new Terminal({ fontFamily: '"JetBrains Mono Variable", monospace', fontSize: 13, lineHeight: 1.25, theme: { background: '#0d0d0f', foreground: '#f2f3f5', cursor: '#6fa1ff', selectionBackground: '#4f8bff66', black: '#27272b', red: '#ff9d9d', green: '#7fd9b6', yellow: '#f5c56b', blue: '#7facff', magenta: '#c9a8ff', cyan: '#86d6f2', white: '#d7d8dc', brightBlack: '#8a8d96', brightRed: '#ffa9a0', brightGreen: '#9adbb9', brightYellow: '#f8cd8a', brightBlue: '#a5cbf0', brightMagenta: '#e4bbe1', brightCyan: '#b0dce9', brightWhite: '#f4f5f2' } }), fit = new FitAddon();
+  const x = new Terminal({ fontFamily: '"JetBrains Mono Variable", monospace', fontSize: 13, lineHeight: 1.25, theme: { background: narrow() ? '#000000' : '#0d0d0f', foreground: '#f2f3f5', cursor: '#6fa1ff', selectionBackground: '#4f8bff66', black: '#27272b', red: '#ff9d9d', green: '#7fd9b6', yellow: '#f5c56b', blue: '#7facff', magenta: '#c9a8ff', cyan: '#86d6f2', white: '#d7d8dc', brightBlack: '#8a8d96', brightRed: '#ffa9a0', brightGreen: '#9adbb9', brightYellow: '#f8cd8a', brightBlue: '#a5cbf0', brightMagenta: '#e4bbe1', brightCyan: '#b0dce9', brightWhite: '#f4f5f2' } }), fit = new FitAddon();
   const t = (term = { x, fit, id: null });
   x.loadAddon(fit); x.open(box); fit.fit();
   t.id = await rpc('term.open', { spec: st.spec, cols: x.cols, rows: x.rows });
@@ -357,15 +382,59 @@ async function drawDiff() {
   const g = await rpc('git', { spec: st.spec }), box = $('p-diff');
   if (!g.repo) return box.replaceChildren(h('.empty', {}, 'В этой папке нет репозитория Git, поэтому сравнивать не с чем.'));
   if (!g.files.length) return box.replaceChildren(h('.empty', {}, h('span', { html: robot('happy') }), `Изменений нет. Ветка ${g.branch}.`));
-  let name = '', n = 0;
-  const cls = (l) => (l.startsWith('diff ') ? '.fhead' : /^(@@|index |--- |\+\+\+ |new file|deleted)/.test(l) ? '.hunk' : l[0] === '+' ? '.add' : l[0] === '-' ? '.del' : '');
-  box.replaceChildren(h('b', {}, `Ветка ${g.branch}`), h('ul.files', {}, g.files.map((f) => h('li', {}, h('b', {}, f.status === '??' ? 'нов' : f.status), f.path))),
-    h('pre', {}, g.diff.split('\n').filter((l) => !/^(index [\da-f]|--- (a\/|\/dev)|\+\+\+ (b\/|\/dev))/.test(l)).slice(0, 5000).map((l) => {
-      if (l.startsWith('diff ')) { name = l.replace(/^diff --git a\/.* b\//, ''); return h('div.fhead', {}, name); }
-      const el = h('div' + cls(l), {}, l || ' ');
-      if (!/hunk/.test(cls(l)) && l && n++ < 1500) withLang(LanguageDescription.matchFilename(languages, base(name)), (lang) => { if (!lang) return; const t = h('span'); paint(t, l.slice(1), lang); el.replaceChildren(l[0], t); });
-      return el;
-    })));
+  st.changes = new Map(g.files.map((f) => [f.path, f.status])); drawMarks();
+  const list = parseDiff(g.diff), all = [...list, ...g.files.filter((f) => !list.some((d) => d.path === f.path)).map((f) => ({ path: f.path, fresh: f.status === '??', plus: 0, minus: 0, hunks: [] }))];
+  const total = all.reduce((r, f) => [r[0] + f.plus, r[1] + f.minus], [0, 0]), num = (a, b) => (a || b) > 0 && h('span.num', {}, a > 0 && h('i', {}, `+${a}`), b > 0 && h('s', {}, `−${b}`));
+  let shown = 0;
+  box.replaceChildren(h('.dhead', {}, h('b', {}, some(all.length, 'файл изменён', 'файла изменено', 'файлов изменено')), h('small', {}, `Ветка ${g.branch}`), all.length > 1 && num(...total)),
+    ...all.map((f) => {
+      const count = f.hunks.reduce((k, x) => k + x.lines.length, 0), body = h('.dbody');
+      shown += count;
+      const gone = f.note === 'Файл удалён' || f.note === 'Двоичный файл', show = guard(async (e) => { e.preventDefault(); e.stopPropagation(); if (gone) return; await openFile(f.path); tab = 'files'; drawPanel(); });
+      const d = h('details.fcard', { open: count > 0 && (folded.has(f.path) ? !folded.get(f.path) : shown < 1500) },
+        h('summary', { onclick: count ? null : show }, h('span.tile', { html: icon(kind(base(f.path))) }), h('div', {}, h('b', {}, base(f.path)), h('small', {}, f.note || (f.fresh ? 'Новый файл' : f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : where(st.spec)))), num(f.plus, f.minus),
+          !gone && h('button.icon', { html: icon('open'), title: 'Открыть файл', 'aria-label': `Открыть ${f.path}`, onclick: show })), body);
+      const fill = () => { if (d.open && !body.children.length) body.append(...hunks(f)); };
+      d.addEventListener('toggle', () => { folded.set(f.path, !d.open); fill(); }); fill();
+      return d;
+    }));
+}
+const folded = new Map();
+// Разбирает вывод git diff на файлы и участки, чтобы показывать строки с номерами, а не служебный текст.
+function parseDiff(text) {
+  const out = []; let f, hunk, a = 0, b = 0;
+  for (const l of text.split(/\r?\n/)) {
+    if (l.startsWith('diff --git ')) { out.push(f = { path: l.replace(/^diff --git "?a\/.* "?b\/(.*?)"?$/, '$1'), plus: 0, minus: 0, hunks: [] }); hunk = null; continue; }
+    if (!f) continue;
+    const at = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l);
+    if (at) { a = +at[1]; b = +at[2]; f.hunks.push(hunk = { from: b, lines: [] }); continue; }
+    if (!hunk) { if (l.startsWith('new file')) f.note = 'Новый файл'; else if (l.startsWith('deleted')) f.note = 'Файл удалён'; else if (l.startsWith('rename from ')) f.note = `Был ${l.slice(12)}`; else if (l.startsWith('Binary')) f.note = 'Двоичный файл'; continue; }
+    if (l[0] === '+') { f.plus++; hunk.lines.push(['add', b++, l.slice(1)]); } else if (l[0] === '-') { f.minus++; hunk.lines.push(['del', a++, l.slice(1)]); } else if (l[0] === ' ') { a++; hunk.lines.push(['', b++, l.slice(1)]); }
+  }
+  return out;
+}
+function hunks(f) {
+  const out = [], nodes = [];
+  f.hunks.slice(0, 400).forEach((x, k) => {
+    if (k || x.from > 1) nodes.push(h('.skip', {}, `Строка ${x.from}`));
+    const pre = h('pre');
+    x.lines.slice(0, 3000).forEach(([cls, no, text], i) => {
+      const el = h('span'); out.push([el, text, pairOf(x.lines, i)]);
+      pre.append(h('span.l' + (cls ? '.' + cls : '.same'), { 'data-s': cls === 'add' ? '+' : cls === 'del' ? '−' : '', 'data-n': no }, el));
+    });
+    nodes.push(pre);
+  });
+  withLang(out.length < 1500 && LanguageDescription.matchFilename(languages, base(f.path)), (lang) => { for (const [el, text, marks] of out) paint(el, text, lang, marks); });
+  return nodes;
+}
+// Если подряд убрано и добавлено поровну строк, это одни и те же строки до и после: сравниваем их попарно.
+function pairOf(all, i) {
+  const cls = all[i][0]; if (!cls) return [];
+  let from = i, to = i; while (all[from - 1]?.[0]) from--; while (all[to + 1]?.[0]) to++;
+  const run = all.slice(from, to + 1), del = run.filter((x) => x[0] === 'del'), add = run.filter((x) => x[0] === 'add');
+  if (del.length !== add.length || run.length > 200) return [];
+  const mine = cls === 'del' ? del : add, other = cls === 'del' ? add : del;
+  return changes(all[i][2], other[mine.indexOf(all[i])][2]);
 }
 
 /* Окна */
@@ -404,7 +473,7 @@ async function openProject(spec, secret) {
   if (term?.id) rpc('term.close', { id: term.id }).catch(() => {});
   term = null; editor?.destroy(); editor = null; file = null; $('p-files').className = ''; openDirs.clear(); openDirs.add('.');
   for (const x of ['term-box', 'tree', 'code', 'filebar', 'p-diff']) $(x).replaceChildren();
-  st.spec = r.spec; st.recent = r.recent;
+  st.spec = r.spec; st.recent = r.recent; st.changes = new Map(); drawMarks(); loadChanges();
 }
 function projectBox(type = 'local') {
   const bad = h('.bad'), body = h('div');
@@ -437,23 +506,30 @@ function projectBox(type = 'local') {
     } }, 'Подключиться')));
 }
 function optsBox() {
-  const c = choice(), row = (name, list, value, set) => { const f = field(name, { tag: 'select' }); f.input.append(...list.map(([v, t]) => h('option', { value: v }, t))); f.input.value = value; f.input.onchange = guard(() => set(f.input.value)); return f.el; };
-  const s = st.cur, spent = $('usage').textContent;
-  box(h('h2', {}, 'Параметры'), h('label', {}, 'Модель', h('button.btn.pickup', { onclick: $('model').onclick }, c.model ? modelName(c.model) : 'Выбрать модель')), !s && h('label', {}, 'Проект', h('button.btn.pickup', { onclick: () => projectBox(st.spec?.type) }, st.spec ? where(st.spec) : 'Открыть проект')),
-    row('Права агента', MODES, c.mode, async (v) => { $('mode').value = v; await $('mode').onchange(); if (dlg.open || v === 'auto') optsBox(); }), row('Глубина размышлений', EFFORT, c.effort || '', (v) => setChoice({ effort: v })),
-    spent && h('p', {}, `${spent}. ${$('usage').title}.`), h('.foot', {}, s && h('button.btn', { onclick: guard(() => removeSession(s)) }, 'Удалить сессию'), h('button.btn.main', { onclick: () => dlg.close() }, 'Готово')));
+  const c = choice(), s = st.cur, go = h('span.go', { html: icon('right') });
+  const row = (name, list, value, set) => { const f = field(name, { tag: 'select' }); f.input.append(...list.map(([v, t]) => h('option', { value: v }, t))); f.input.value = value; f.input.onchange = guard(() => set(f.input.value)); return f.el; };
+  const link = (name, value, fn) => h('button', { onclick: fn }, h('span', {}, name), h('b', {}, value), go.cloneNode(true));
+  box(h('h2', {}, 'Параметры'), h('.group', {}, link('Модель', c.model ? modelName(c.model) : 'Выбрать', $('model').onclick), !s && link('Проект', st.spec ? where(st.spec) : 'Открыть', () => projectBox(st.spec?.type)),
+    row('Права', MODES, c.mode, async (v) => { $('mode').value = v; await $('mode').onchange(); if (dlg.open || v === 'auto') optsBox(); }), row('Глубина', EFFORT, c.effort || '', (v) => setChoice({ effort: v }))),
+    $('usage').textContent && h('.group', {}, h('.line', {}, h('span', {}, 'Расход'), h('b', {}, $('usage').textContent.replace(' за сессию', ''))), h('.line.fine', {}, $('usage').title)),
+    s && h('.group', {}, h('button.danger', { onclick: guard(() => removeSession(s)) }, h('span', {}, 'Удалить сессию'), h('span', { html: icon('trash') }))),
+    h('.foot', {}, h('button.btn.main', { onclick: () => dlg.close() }, 'Готово')));
 }
 function modelsBox() {
   const linked = (p) => p.hasKey || (p.id === 'custom' && !!p.url), on = st.providers.filter(linked), rest = st.providers.filter((p) => !linked(p));
-  const row = (p) => {
-    const input = h('input', { type: p.editable ? 'text' : 'password', placeholder: p.editable ? 'http://адрес:порт/v1' : p.hasKey ? 'Ключ сохранён' : 'Вставьте ключ', value: p.editable ? p.url : '', autocomplete: 'off', 'aria-label': p.name });
+  const drop = (p) => bin(`ключ ${p.name}`, async () => { Object.assign(st, await rpc('provider.save', { id: p.id, key: '' })); modelsBox(); });
+  const row = (p, edit) => {
+    if (p.hasKey && !p.editable && edit !== true) {
+      const el = h('.rowi.list', {}, h('div', {}, h('b', {}, p.name), h('small.yes', {}, h('span', { html: icon('check') }), 'Ключ сохранён')), h('button.btn', { onclick: () => { const n = row(p, true); el.replaceWith(n); n.querySelector('input').focus(); } }, 'Заменить'), drop(p));
+      return el;
+    }
+    const input = h('input', { type: p.editable ? 'text' : 'password', placeholder: p.editable ? 'http://адрес:порт/v1' : p.hasKey ? 'Новый ключ' : 'Вставьте ключ', value: p.editable ? p.url : '', autocomplete: 'off', 'aria-label': p.name });
     const key = p.id === 'custom' && h('input', { type: 'password', placeholder: p.hasKey ? 'Ключ сохранён' : 'Ключ, если нужен', autocomplete: 'off', 'aria-label': 'Ключ своего сервера' });
     const save = guard(async () => { const v = input.value.trim(); if (!p.editable && !v) return; Object.assign(st, await rpc('provider.save', p.editable ? { id: p.id, url: v, ...(key?.value && { key: key.value }) } : { id: p.id, key: v })); lists.delete(p.id); modelsBox(); drawLog(); });
-    return h('.rowi', {}, h('div', {}, h('b', {}, p.name), h('small', {}, p.page ? h('a', { href: p.page, target: '_blank', rel: 'noopener' }, 'Где взять ключ') : p.id === 'ollama' ? 'Модели на своём компьютере, бесплатно' : 'Любой сервер с API в формате OpenAI'), input, key), h('button.btn', { onclick: save }, 'Сохранить'),
-      p.hasKey && !p.editable && bin(`ключ ${p.name}`, async () => { Object.assign(st, await rpc('provider.save', { id: p.id, key: '' })); modelsBox(); }));
+    return h('.rowi', {}, h('div', {}, h('b', {}, p.name), h('small', {}, p.page ? h('a', { href: p.page, target: '_blank', rel: 'noopener' }, 'Где взять ключ') : p.id === 'ollama' ? 'Модели на своём компьютере, бесплатно' : 'Любой сервер с API в формате OpenAI'), input, key), h('button.btn', { onclick: save }, 'Сохранить'));
   };
   box(h('h2', {}, 'Модели'), h('p', {}, 'Ключи хранятся только на этом компьютере. Платите напрямую сервису, по его ценам.'),
-    on.map(row), on.length ? h('details.more', {}, h('summary', {}, 'Другие сервисы'), rest.map(row)) : rest.map(row),
+    on.map((p) => row(p)), on.length ? h('details.more', {}, h('summary', {}, 'Другие сервисы'), rest.map((p) => row(p))) : rest.map((p) => row(p)),
     h('.foot', {}, closeBtn(), h('button.btn.main', { onclick: () => modelBox() }, 'Выбрать модель')));
 }
 const lists = new Map();
@@ -465,7 +541,7 @@ async function modelBox(pid) {
     const all = lists.get(pid) || [], q = find.value.toLowerCase(), c = choice();
     const price = (x) => (x < 1 ? x.toFixed(2) : x.toFixed(x % 1 ? 2 : 0));
     const hit = all.filter((m) => (m.name + m.id).toLowerCase().includes(q)).slice(0, 300);
-    pick.replaceChildren(...(hit.length ? hit.map((m) => h('button' + (m.id === c.model && pid === c.provider ? '.on' : ''), { onclick: guard(async () => { await setChoice({ provider: pid, model: m.id }); dlg.close(); drawLog(); }) }, h('span', {}, m.name), m.price && h('small', {}, `$${price(m.price.input)} вход, $${price(m.price.output)} выход`))) : [h('.empty', {}, 'Нет подходящих моделей')]));
+    pick.replaceChildren(...(hit.length ? hit.map((m) => h('button' + (m.id === c.model && pid === c.provider ? '.on' : ''), { onclick: guard(async () => { await setChoice({ provider: pid, model: m.id }); dlg.close(); drawLog(); }) }, h('span', {}, m.name), m.price && h('small', {}, `$${price(m.price.input)} вход, $${price(m.price.output)} выход`), h('span.tick', { html: icon('check') }))) : [h('.empty', {}, 'Нет подходящих моделей')]));
   };
   find.oninput = show;
   box(h('h2', {}, 'Модель'), h('p', {}, 'Список приходит от самого сервиса. Цена, если она известна, указана за миллион токенов.'), h('.seg', {}, ready.map((p) => h('button' + (p.id === pid ? '.on' : ''), { onclick: () => modelBox(p.id) }, p.name))), h('label', {}, find), pick,

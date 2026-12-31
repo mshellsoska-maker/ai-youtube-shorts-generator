@@ -47,6 +47,15 @@ test('пути не выходят из проекта, в том числе ч�
   }
   fs.unlinkSync(path.join(root, 'link'));
 });
+test('изменения Git: русские имена, новые и переименованные файлы', async () => {
+  const dir = path.join(tmp, 'репо'), repo = { type: 'local', path: dir }, git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd: dir });
+  fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, 'мой файл.js'), 'a\n'); fs.writeFileSync(path.join(dir, 'old.js'), 'раз\nдва\nтри\n');
+  git('init', '-q', '-b', 'main'); git('add', '-A'); git('commit', '-qm', 'x');
+  fs.writeFileSync(path.join(dir, 'мой файл.js'), 'b\n'); git('mv', 'old.js', 'new.js'); fs.writeFileSync(path.join(dir, 'заметка.txt'), 'x');
+  const g = await call('git', { spec: repo }), brief = await call('git', { spec: repo, brief: true });
+  assert.deepEqual(g.files.map((f) => `${f.status} ${f.path}`).sort(), ['?? заметка.txt', 'M мой файл.js', 'R new.js']);
+  assert.match(g.diff, /diff --git a\/мой файл\.js b\/мой файл\.js/); assert.deepEqual([brief.files, brief.diff], [g.files, '']);
+});
 test('агент читает, правит и проверяет; история и цена верны', async () => {
   fs.writeFileSync(path.join(root, 'src/a.js'), 'const x = 1;\n');
   await call('models.list', { provider: 'custom' });

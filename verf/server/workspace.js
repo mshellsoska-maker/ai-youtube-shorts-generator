@@ -62,17 +62,18 @@ class Workspace {
     const r = await this.exec(`grep -rnIE ${ex} -e ${quote(pattern)} -- ${quote(this.path.relative(await this.realpath(this.spec.path), abs) || '.')} | cut -c1-400 | head -n 200`, { timeout: 30_000, signal });
     return r.output;
   }
-  async git() {
-    const st = await this.exec('git status --porcelain=v1 -b', { timeout: 15_000 });
+  // brief: только список файлов, без самих изменений.
+  async git(brief) {
+    const st = await this.exec('git -c core.quotepath=off status --porcelain=v1 -b', { timeout: 15_000 });
     if (st.code !== 0) return { repo: false };
     const [head, ...files] = st.output.trimEnd().split('\n');
     const branch = head.replace(/^## (No commits yet on )?/, '').split('...')[0];
     let diff = '';
-    if (files.length) {
-      const d = await this.exec('git diff --no-color --no-ext-diff HEAD', { timeout: 20_000 });
+    if (files.length && !brief) {
+      const d = await this.exec('git -c core.quotepath=off diff --no-color --no-ext-diff HEAD', { timeout: 20_000 });
       diff = d.code === 0 ? d.output : '';
     }
-    return { repo: true, branch, files: files.map((l) => ({ status: l.slice(0, 2).trim(), path: l.slice(3) })), diff };
+    return { repo: true, branch, files: files.map((l) => ({ status: l.slice(0, 2).trim(), path: l.slice(3).replace(/^.* -> /, '').replace(/^"(.*)"$/, '$1') })), diff };
   }
 }
 

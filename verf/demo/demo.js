@@ -35,7 +35,7 @@
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const status = () => Object.keys(files).filter((f) => files[f] !== original[f]).map((path) => ({ status: original[path] === undefined ? '??' : 'M', path }));
   const diffOf = (f) => {
-    const a = original[f].split('\n'), b = files[f].split('\n'); let i = 0, j = 0;
+    const a = original[f].replace(/\n$/, '').split('\n'), b = files[f].replace(/\n$/, '').split('\n'); let i = 0, j = 0;
     while (i < a.length && a[i] === b[i]) i++;
     while (j < a.length - i && j < b.length - i && a.at(-1 - j) === b.at(-1 - j)) j++;
     const from = Math.max(0, i - 3), ctx = (x) => ' ' + x;

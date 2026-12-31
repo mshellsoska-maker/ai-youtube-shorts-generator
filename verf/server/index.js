@@ -55,7 +55,7 @@ export async function startServer({ port = 4317 } = {}) {
     'fs.list': async ({ spec, path: p }) => (await openWorkspace(spec)).list(p),
     'fs.read': async ({ spec, path: p }) => (await openWorkspace(spec)).read(p),
     'fs.write': async ({ spec, path: p, text }) => { await (await openWorkspace(spec)).write(p, text); all({ type: 'changed', path: p }); },
-    git: async ({ spec }) => (await openWorkspace(spec)).git(),
+    git: async ({ spec, brief }) => (await openWorkspace(spec)).git(brief),
 
     'session.create'(p) { const s = sessions.create({ workspace: cleanSpec(p.workspace), ...pick(p, ['provider', 'model', 'effort', 'mode']) }); listChanged(); return full(s); },
     'session.get': ({ id }) => full(sessions.get(id)),
