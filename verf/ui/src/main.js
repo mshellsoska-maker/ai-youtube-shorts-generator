@@ -73,14 +73,14 @@ function onEvent(e) {
   if (e.type === 'term-exit') { if (term?.id === e.id) { term = null; $('p-term').replaceChildren(h('.empty', {}, h('button.btn', { onclick: guard(openTerm) }, 'Открыть терминал заново'))); } return; }
   if (e.type === 'changed') return changed();
   const c = st.cur;
-  if (e.type === 'state') { const s = st.sessions.find((x) => x.id === e.session); if (s) { s.running = e.running; s.title = e.title; drawSessions(); } }
+  if (e.type === 'state') { const s = st.sessions.find((x) => x.id === e.session); if (s) { s.running = e.running; s.waiting = !!e.waiting; s.title = e.title; drawSessions(); } }
   if (!c || e.session !== c.id) return;
   const item = c.log.find((i) => i.id === e.id);
   switch (e.type) {
     case 'state': c.running = e.running; c.title = e.title; if (e.usage) c.usage = e.usage; st.busy = ''; drawBar(); drawBusy(); break;
     case 'usage': c.usage = e.usage; drawUsage(); break;
     case 'busy': st.busy = e.tool; drawBusy(); break;
-    case 'item': st.busy = ''; if (!c.log.length) $('log').replaceChildren(); c.log.push(e.item); stick(() => { $('log').append(view(e.item)); drawBusy(); }); break;
+    case 'item': st.busy = ''; if (!c.log.length) { $('log').replaceChildren(); $('ideas').replaceChildren(); $('chat').className = ''; } c.log.push(e.item); stick(() => { $('log').append(view(e.item)); drawBusy(); }); break;
     case 'delta': if (item) { item.text += e.text; later(item); } break;
     case 'output': if (item) { item.output = (item.output + e.text).slice(-20000); later(item); } break;
     case 'patch': if (item) { Object.assign(item, e.fields); redraw(item); } break;
@@ -91,9 +91,11 @@ function onEvent(e) {
 /* Левая колонка */
 function drawSessions() {
   const list = st.sessions.filter((s) => !st.found || st.found.has(s.id));
-  $('sessions').replaceChildren(...(list.length ? list.map((s) => h('.s' + (s.id === st.cur?.id ? '.on' : '') + (s.running ? '.run' : ''), {},
-    h('button.t', { onclick: guard(() => openSession(s.id)) }, h('b', {}, s.title), h('small', {}, where(s.workspace) + (s.scheduled ? ', по расписанию' : ''))),
-    h('button.x', { html: icon('x'), title: 'Удалить сессию', 'aria-label': 'Удалить сессию', onclick: guard(() => removeSession(s)) })))
+  const mid = new Date().setHours(0, 0, 0, 0), day = (t) => (t >= mid ? 'Сегодня' : t >= mid - 864e5 ? 'Вчера' : t >= mid - 6 * 864e5 ? 'На этой неделе' : 'Раньше');
+  let seen = '';
+  $('sessions').replaceChildren(...(list.length ? list.flatMap((s) => [day(s.updated) !== seen && h('.day', {}, seen = day(s.updated)), h('.s' + (s.id === st.cur?.id ? '.on' : '') + (s.waiting ? '.wait' : s.running ? '.run' : ''), {},
+    h('button.t', { onclick: guard(() => openSession(s.id)) }, h('b', {}, s.title), h('small', {}, s.waiting ? 'Ждёт вашего решения' : s.running ? 'Работает' : where(s.workspace) + (s.scheduled ? ', по расписанию' : ''))),
+    h('button.x', { html: icon('x'), title: 'Удалить сессию', 'aria-label': 'Удалить сессию', onclick: guard(() => removeSession(s)) }))]).filter(Boolean)
     : [h('.none', {}, st.found ? 'Ничего не найдено' : 'Здесь появятся ваши сессии')]));
 }
 async function openSession(id) {
@@ -116,16 +118,24 @@ const dirty = new Set();
 function later(item) { if (!dirty.size) requestAnimationFrame(() => { const all = [...dirty]; dirty.clear(); all.forEach(redraw); }); dirty.add(item); }
 function redraw(item) {
   const old = $('i-' + item.id); if (!old) return;
-  stick(() => { const n = view(item); if (old.open !== undefined && item.status !== 'ask') n.open = old.open; const scroll = old.querySelector('pre:last-of-type'); old.replaceWith(n); if (scroll && item.status === 'run') { const p = n.querySelector('pre:last-of-type'); if (p) p.scrollTop = 1e9; } });
+  stick(() => { const n = view(item); if (old.open !== undefined && item.status !== 'ask' && !old.classList.contains('ask')) n.open = old.open; const scroll = old.querySelector('pre:last-of-type'); old.replaceWith(n); if (scroll && item.status === 'run') { const p = n.querySelector('pre:last-of-type'); if (p) p.scrollTop = 1e9; } });
 }
 function drawLog() {
   const c = st.cur, log = $('log');
-  if (c?.log.length) { log.replaceChildren(...c.log.map(view)); return drawBusy(); }
+  $('chat').className = c?.log.length ? '' : 'start';
+  if (c?.log.length) { $('ideas').replaceChildren(); log.replaceChildren(...c.log.map(view)); return drawBusy(); }
   const ready = st.providers.some((p) => p.ready && p.id !== 'ollama') || !!st.choice.model;
-  log.replaceChildren(h('.hero', {}, h('div', { html: hero, style: 'width:100%' }), h('h2', {}, 'Что построим сегодня?'),
-    h('p', {}, !ready ? 'Сначала подключите модель: вставьте ключ любого сервиса или укажите свой сервер.' : !st.spec ? 'Откройте папку на этом компьютере или на сервере по SSH.' : 'Опишите задачу своими словами. Агент прочитает проект, внесёт правки и проверит результат.'),
-    h('.btns', {}, !ready && h('button.btn.main', { onclick: modelsBox }, 'Подключить модель'), !st.spec && h('button.btn' + (ready ? '.main' : ''), { onclick: () => projectBox() }, 'Открыть проект'))));
+  log.replaceChildren(h('.hero', {}, h('.art', { html: hero }), h('h2', {}, 'Что построим сегодня?'),
+    !ready ? h('p', {}, 'Подключите модель: подойдёт ключ любого сервиса или свой сервер.') : !st.spec && h('p', {}, 'Откройте папку на этом компьютере или на сервере по SSH.'),
+    (!ready || !st.spec) && h('.btns', {}, !ready && h('button.btn.main', { onclick: modelsBox }, 'Подключить модель'), !st.spec && h('button.btn' + (ready ? '.main' : ''), { onclick: () => projectBox() }, 'Открыть проект'))));
+  $('ideas').replaceChildren(...(ready && st.spec ? IDEAS : []).map(([ic, t, text]) => h('button', { onclick: () => { $('input').value = text; grow(); $('input').focus(); } }, label(ic, t))));
 }
+const IDEAS = [
+  ['folder', 'Разобраться в проекте', 'Расскажи, как устроен этот проект: главные части, как они связаны и с чего начать чтение.'],
+  ['search', 'Найти ошибку', 'Найди и исправь ошибку: '],
+  ['check', 'Написать тесты', 'Напиши тесты для '],
+  ['diff', 'Проверить изменения', 'Посмотри мои незакоммиченные изменения и скажи, что в них может сломаться.'],
+];
 function drawBusy() {
   $('busy')?.remove();
   const c = st.cur; if (!c?.running || c.log.some((i) => i.status === 'ask')) return;
@@ -138,17 +148,30 @@ const NAMES = { list_dir: ['folder', 'Папка'], read_file: ['file', 'Чте�
 const STATUS = { run: 'выполняется', ask: 'ждёт решения', ok: 'готово', fail: 'ошибка', denied: 'не выполнено' };
 function view(i) {
   const id = 'i-' + i.id;
-  if (i.kind === 'text') return h('.m-text', { id, html: DOMPurify.sanitize(marked.parse(i.text, { gfm: true }), { FORBID_TAGS: ['style', 'form', 'input', 'button', 'img', 'svg'], FORBID_ATTR: ['style', 'id', 'class'] }) });
+  if (i.kind === 'text') {
+    const el = h('.m-text', { id, html: DOMPurify.sanitize(marked.parse(i.text, { gfm: true }), { FORBID_TAGS: ['style', 'form', 'input', 'button', 'img', 'svg'], FORBID_ATTR: ['style', 'id'] }) });
+    for (const pre of el.querySelectorAll('pre')) {
+      const lang = /language-([\w+#-]+)/.exec(pre.firstElementChild?.className)?.[1] || 'код', copy = h('button.icon', { html: icon('copy'), title: 'Скопировать', 'aria-label': 'Скопировать' });
+      copy.onclick = guard(async () => { await navigator.clipboard.writeText(pre.textContent); copy.innerHTML = icon('check'); setTimeout(() => { copy.innerHTML = icon('copy'); }, 1500); });
+      const box = h('.code'); pre.replaceWith(box); box.append(h('header', {}, lang, copy), pre);
+    }
+    for (const x of el.querySelectorAll('[class]')) if (!x.closest('.code')) x.removeAttribute('class');
+    return el;
+  }
   if (i.kind === 'thinking') return h('details.m-thinking', { id, hidden: !i.text }, h('summary', {}, 'Ход мысли'), h('div', {}, i.text));
   if (i.kind !== 'tool') return h('.m-' + i.kind, { id }, i.text);
-  const a = i.input || {}, [ic, name] = NAMES[i.name] || ['plug', 'Плагин'];
+  const a = i.input || {}, [ic, name] = NAMES[i.name] || ['plug', 'Плагин'], n = (t) => (t ? String(t).replace(/\n$/, '').split('\n').length : 0);
+  const size = i.name === 'edit_file' ? [n(a.new_text), n(a.old_text)] : i.name === 'write_file' ? [n(a.content), 0] : null;
   const d = h('details.tool.' + i.status, { id, open: i.status === 'ask' || (i.name === 'run_command' && i.status === 'run') },
-    h('summary', {}, h('span', { html: icon(ic), style: 'display:flex' }), name, h('code', {}, a.command || (a.pattern ? `${a.pattern}  ${a.path || ''}` : a.path) || i.name.replace(/^mcp__/, '')), h('em', {}, STATUS[i.status])));
-  if (i.name === 'edit_file') d.append(h('pre.del', {}, a.old_text ?? ''), h('pre.add', {}, a.new_text ?? ''));
-  else if (i.name === 'write_file') d.append(h('pre.add', {}, a.content ?? ''));
-  else if (i.name === 'run_command') d.append(h('pre', {}, '$ ' + a.command));
-  else if (i.name.startsWith('mcp__')) d.append(h('pre', {}, JSON.stringify(a, null, 2)));
-  if (i.output) d.append(h('pre', {}, i.output));
+    h('summary', {}, h('span', { html: icon(ic), style: 'display:flex' }), name, h('code', {}, a.command || (a.pattern ? `${a.pattern}  ${a.path || ''}` : a.path) || i.name.replace(/^mcp__/, '')),
+      size && h('span.num', {}, h('i', {}, `+${size[0]}`), size[1] > 0 && h('s', {}, `−${size[1]}`)), i.status !== 'ok' && h('em', {}, STATUS[i.status])));
+  const out = h('.out');
+  if (i.name === 'edit_file') out.append(h('pre.del', {}, a.old_text ?? ''), h('pre.add', {}, a.new_text ?? ''));
+  else if (i.name === 'write_file') out.append(h('pre.add', {}, a.content ?? ''));
+  else if (i.name === 'run_command') out.append(h('pre', {}, '$ ' + a.command));
+  else if (i.name.startsWith('mcp__')) out.append(h('pre', {}, JSON.stringify(a, null, 2)));
+  if (i.output && !(size && i.status === 'ok')) out.append(h('pre', {}, i.output));
+  if (out.children.length) d.append(out);
   if (i.status === 'ask') d.append(h('.btns', {}, h('button.btn.main', { onclick: guard(() => rpc('chat.answer', { call: i.id, ok: true })) }, 'Разрешить'), h('button.btn', { onclick: guard(() => rpc('chat.answer', { call: i.id, ok: false })) }, 'Отклонить')));
   return d;
 }
@@ -161,10 +184,11 @@ function drawBar() {
   $('project').replaceChildren(...label(st.spec?.type === 'ssh' ? 'server' : 'folder', st.spec ? where(st.spec) : 'Открыть проект'));
   $('project').title = st.spec?.path || ''; $('project').disabled = !!st.cur;
   $('model').replaceChildren(...label('chip', c.model ? c.model.split('/').pop() : 'Выбрать модель')); $('model').title = c.model || '';
-  $('mode').value = c.mode; $('effort').value = c.effort || '';
+  $('mode').value = c.mode; $('mode').className = c.mode; $('effort').value = c.effort || '';
   $('send').innerHTML = icon(st.cur?.running ? 'stop' : 'up'); $('send').setAttribute('aria-label', st.cur?.running ? 'Остановить' : 'Отправить');
-  drawUsage();
+  sendState(); drawUsage();
 }
+function sendState() { $('send').className = st.cur?.running || $('input').value.trim() ? '' : 'off'; }
 function drawUsage() {
   const u = st.cur?.usage; if (!u || !(u.input + u.output + u.cached)) { $('usage').textContent = ''; return; }
   const n = (x) => x.toLocaleString('ru-RU');
@@ -183,11 +207,11 @@ async function submit() {
   const text = $('input').value.trim(); if (!text) return;
   if (!st.spec) return projectBox();
   if (!choice().model) return modelBox();
-  if (!st.cur) { const { provider, model, effort, mode } = st.choice; st.cur = await rpc('session.create', { workspace: st.spec, provider, model, effort, mode }); $('log').replaceChildren(); }
+  if (!st.cur) { const { provider, model, effort, mode } = st.choice; st.cur = await rpc('session.create', { workspace: st.spec, provider, model, effort, mode }); }
   await rpc('chat.send', { id: st.cur.id, text });
   $('input').value = ''; grow(); $('log').scrollTop = 1e9;
 }
-function grow() { const t = $('input'); t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }
+function grow() { const t = $('input'); t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; sendState(); }
 
 /* Правая часть: файлы, терминал, изменения */
 let tab = '', term = null, editor = null, file = null;
@@ -226,7 +250,7 @@ async function drawTree() {
   $('tree').replaceChildren(...(nodes.length ? nodes : [h('.empty', {}, 'Папка пуста')]));
   if (!file) $('code').replaceChildren(h('.empty', {}, 'Выберите файл слева'));
 }
-const colors = HighlightStyle.define([{ tag: [T.keyword, T.modifier], color: 'var(--red)' }, { tag: [T.string, T.regexp], color: 'var(--ok)' }, { tag: T.comment, color: 'var(--dim)', fontStyle: 'italic' }, { tag: [T.number, T.bool, T.null], color: 'light-dark(#8a4b00,#e8b06a)' }, { tag: [T.function(T.variableName), T.definition(T.variableName), T.typeName, T.className, T.tagName], color: 'light-dark(#0b6673,#74cbd6)' }]);
+const colors = HighlightStyle.define([{ tag: [T.keyword, T.modifier], color: '#ff9179' }, { tag: [T.string, T.regexp], color: '#93cfae' }, { tag: T.comment, color: '#838b89', fontStyle: 'italic' }, { tag: [T.number, T.bool, T.null], color: '#eeb765' }, { tag: [T.function(T.variableName), T.definition(T.variableName), T.typeName, T.className, T.tagName], color: '#8fc6d8' }]);
 async function openFile(path) {
   if (file?.dirty && file.path !== path && !await confirmBox('Не сохранять правки?', `В файле ${file.path} есть несохранённые изменения.`, 'Не сохранять')) return;
   const text = await rpc('fs.read', { spec: st.spec, path });
@@ -235,7 +259,7 @@ async function openFile(path) {
   file = { path, dirty: false, crlf: text.includes('\r\n') };
   $('code').replaceChildren();
   editor = new EditorView({ doc: text, parent: $('code'), extensions: [keymap.of([{ key: 'Mod-s', run: () => { guard(saveFile)(); return true; } }]), basicSetup, syntaxHighlighting(colors), lang || [],
-    EditorView.theme({}, { dark: matchMedia('(prefers-color-scheme: dark)').matches }), EditorView.updateListener.of((u) => { if (u.docChanged && !file.dirty) { file.dirty = true; fileBar(); } })] });
+    EditorView.theme({}, { dark: true }), EditorView.updateListener.of((u) => { if (u.docChanged && !file.dirty) { file.dirty = true; fileBar(); } })] });
   fileBar();
   for (const b of $('tree').querySelectorAll('button')) b.className = b.title === path ? 'on' : '';
 }
@@ -248,7 +272,7 @@ async function saveFile() {
 }
 async function openTerm() {
   const box = $('p-term'); box.replaceChildren();
-  const x = new Terminal({ fontFamily: '"JetBrains Mono Variable", monospace', fontSize: 13, theme: { background: '#0a2025', foreground: '#e3eeed', cursor: '#ff7a62' } }), fit = new FitAddon();
+  const x = new Terminal({ fontFamily: '"JetBrains Mono Variable", monospace', fontSize: 13, lineHeight: 1.25, theme: { background: '#121415', foreground: '#e3e5e1', cursor: '#ff7657', selectionBackground: '#e2502f66', black: '#2e3334', red: '#f38b8b', green: '#7cc4a0', yellow: '#eeb765', blue: '#83b4e0', magenta: '#d3a0d0', cyan: '#8fc6d8', white: '#d5d9d4', brightBlack: '#838b89', brightRed: '#ffa9a0', brightGreen: '#9adbb9', brightYellow: '#f8cd8a', brightBlue: '#a5cbf0', brightMagenta: '#e4bbe1', brightCyan: '#b0dce9', brightWhite: '#f4f5f2' } }), fit = new FitAddon();
   const t = (term = { x, fit, id: null });
   x.loadAddon(fit); x.open(box); fit.fit();
   t.id = await rpc('term.open', { spec: st.spec, cols: x.cols, rows: x.rows });
@@ -264,7 +288,7 @@ async function drawDiff() {
   if (!g.files.length) return box.replaceChildren(h('.empty', {}, `Изменений нет. Ветка ${g.branch}.`));
   const cls = (l) => (l.startsWith('diff ') ? '.fhead' : /^(@@|index |--- |\+\+\+ |new file|deleted)/.test(l) ? '.hunk' : l[0] === '+' ? '.add' : l[0] === '-' ? '.del' : '');
   box.replaceChildren(h('b', {}, `Ветка ${g.branch}`), h('ul.files', {}, g.files.map((f) => h('li', {}, h('b', {}, f.status === '??' ? 'нов' : f.status), f.path))),
-    h('pre', {}, g.diff.split('\n').slice(0, 5000).map((l) => h('div' + cls(l), {}, l.startsWith('diff ') ? l.replace(/^diff --git a\/.* b\//, '') : l || ' '))));
+    h('pre', {}, g.diff.split('\n').filter((l) => !/^(index [\da-f]|--- (a\/|\/dev)|\+\+\+ (b\/|\/dev))/.test(l)).slice(0, 5000).map((l) => h('div' + cls(l), {}, l.startsWith('diff ') ? l.replace(/^diff --git a\/.* b\//, '') : l || ' '))));
 }
 
 /* Окна */
@@ -369,7 +393,7 @@ function pluginsBox() {
   const save = async (p) => { bad.textContent = 'Запускаю…'; try { Object.assign(st, await rpc('plugin.save', p)); pluginsBox(); } catch (e) { bad.textContent = `Не получилось: ${e.message}`; } };
   const split = (s) => (s.match(/"[^"]*"|'[^']*'|\S+/g) || []).map((x) => x.replace(/^(["'])(.*)\1$/, '$2'));
   box(h('h2', {}, 'Плагины'), h('p', {}, 'Серверы MCP дают агенту новые инструменты. Плагин запускается как программа с вашими правами, ставьте только те, которым доверяете. Изменения действуют в новых сессиях.'),
-    st.plugins.map((p) => h('.rowi', {}, h('div', {}, h('b', {}, p.name), h('small', {}, [p.command, ...p.args].join(' '))), h('button.btn', { onclick: () => save({ ...p, enabled: !p.enabled }) }, p.enabled ? 'Выключить' : 'Включить'), h('button.btn', { onclick: guard(async () => { Object.assign(st, await rpc('plugin.delete', { id: p.id })); pluginsBox(); }) }, 'Удалить'))),
+    st.plugins.map((p) => h('.rowi.list', {}, h('div', {}, h('b', {}, p.name), h('small', {}, [p.command, ...p.args].join(' '))), h('button.btn', { onclick: () => save({ ...p, enabled: !p.enabled }) }, p.enabled ? 'Выключить' : 'Включить'), h('button.btn', { onclick: guard(async () => { Object.assign(st, await rpc('plugin.delete', { id: p.id })); pluginsBox(); }) }, 'Удалить'))),
     name.el, cmd.el, bad, h('.foot', {}, closeBtn(), h('button.btn.main', { onclick: () => { const [command, ...args] = split(cmd.input.value); save({ name: name.input.value, command, args }); } }, 'Добавить')));
 }
 const DAYS = [[1, 'пн'], [2, 'вт'], [3, 'ср'], [4, 'чт'], [5, 'пт'], [6, 'сб'], [0, 'вс']];
@@ -380,14 +404,28 @@ function scheduleBox() {
   const save = async (t) => { try { Object.assign(st, await rpc('task.save', t)); scheduleBox(); } catch (e) { bad.textContent = e.message; } };
   const { provider, model, effort } = choice();
   box(h('h2', {}, 'Расписание'), h('p', {}, 'Задания выполняются, пока Verf запущен. Действия, на которые нужны права, ждут вашего решения в сессии.'),
-    st.schedule.map((t) => h('.rowi', {}, h('div', {}, h('b', {}, t.name), h('small', {}, `${t.time}, ${DAYS.filter(([d]) => t.days.includes(d)).map((d) => d[1]).join(' ')}. ${where(t.workspace)}, ${t.model}`)), h('button.btn', { onclick: () => save({ ...t, enabled: !t.enabled }) }, t.enabled ? 'Выключить' : 'Включить'), h('button.btn', { onclick: guard(async () => { Object.assign(st, await rpc('task.delete', { id: t.id })); scheduleBox(); }) }, 'Удалить'))),
+    st.schedule.map((t) => h('.rowi.list', {}, h('div', {}, h('b', {}, t.name), h('small', {}, `${t.time}, ${DAYS.filter(([d]) => t.days.includes(d)).map((d) => d[1]).join(' ')}. ${where(t.workspace)}, ${t.model}`)), h('button.btn', { onclick: () => save({ ...t, enabled: !t.enabled }) }, t.enabled ? 'Выключить' : 'Включить'), h('button.btn', { onclick: guard(async () => { Object.assign(st, await rpc('task.delete', { id: t.id })); scheduleBox(); }) }, 'Удалить'))),
     name.el, prompt.el, h('.two', {}, time.el, mode.el), h('.days', {}, days), h('p', {}, st.spec && model ? `Проект ${where(st.spec)}, модель ${model}` : 'Сначала откройте проект и выберите модель.'), bad,
     h('.foot', {}, closeBtn(), h('button.btn.main', { onclick: () => save({ name: name.input.value, prompt: prompt.input.value, time: time.input.value, mode: mode.input.value, days: days.map((d) => d.querySelector('input')).filter((i) => i.checked).map((i) => Number(i.value)), workspace: st.spec, provider, model, effort, enabled: true }) }, 'Добавить')));
 }
 
 /* Запуск */
 for (const [id, ic, t, fn] of [['new', 'plus', 'Новая сессия', newSession], ['nav-schedule', 'clock', 'Расписание', scheduleBox], ['nav-plugins', 'plug', 'Плагины', pluginsBox], ['nav-models', 'key', 'Модели', modelsBox]]) { $(id).replaceChildren(...label(ic, t)); $(id).onclick = fn; }
-$('menu').innerHTML = icon('menu'); $('menu').onclick = (e) => { e.stopPropagation(); $('side').classList.toggle('on'); };
+const fold = (on) => { document.body.classList.toggle('wide', on); localStorage.wide = document.body.classList.contains('wide') ? 1 : ''; };
+fold(!!localStorage.wide);
+$('fold').innerHTML = $('menu').innerHTML = icon('side'); $('find-i').innerHTML = icon('search'); $('fold').onclick = () => fold(true);
+$('menu').onclick = (e) => { e.stopPropagation(); if (innerWidth <= 720) $('side').classList.toggle('on'); else fold(false); };
+addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || dlg.open || e.target.closest?.('.xterm, .cm-editor')) return;
+  if (e.code === 'KeyK') { e.preventDefault(); if (innerWidth > 720) fold(false); $('find').focus(); }
+  if (e.code === 'KeyB') { e.preventDefault(); fold(); }
+});
+if (localStorage.panel) $('panel').style.setProperty('--panel', localStorage.panel);
+$('grip').onpointerdown = (e) => {
+  e.preventDefault(); $('grip').setPointerCapture(e.pointerId);
+  $('grip').onpointermove = (m) => { const w = $('work').getBoundingClientRect(), v = `${Math.min(75, Math.max(25, (100 * (w.right - m.clientX)) / w.width)).toFixed(1)}%`; $('panel').style.setProperty('--panel', v); localStorage.panel = v; };
+  $('grip').onpointerup = () => { $('grip').onpointermove = null; };
+};
 document.querySelector('main').addEventListener('click', () => { $('side').className = ''; });
 $('mode').append(...MODES.map(([v, t]) => h('option', { value: v }, t))); $('effort').append(...EFFORT.map(([v, t]) => h('option', { value: v }, t)));
 $('mode').onchange = guard(async () => {

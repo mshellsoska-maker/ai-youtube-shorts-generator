@@ -1,15 +1,15 @@
 <!doctype html>
 <html lang="ru">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta charset="utf-8"><meta name="color-scheme" content="dark"><meta name="viewport" content="width=device-width">
 <title>Verf</title>
 <link rel="icon" href="icon.svg"><link rel="stylesheet" href="main.css"><link rel="stylesheet" href="style.css">
 </head>
 <body>
 <aside id="side">
-  <div class="brand"><img src="icon.svg" alt="" width="30" height="30"><b>Verf</b></div>
+  <div class="brand"><img src="icon.svg" alt="" width="26" height="26"><b>Verf</b><button id="fold" class="icon" aria-label="Скрыть список" title="Скрыть список"></button></div>
   <button id="new" class="new"></button>
-  <input id="find" type="search" placeholder="Найти сессию" aria-label="Найти сессию">
+  <label class="find" style="margin:0"><span id="find-i" style="display:flex"></span><input id="find" type="search" placeholder="Поиск" aria-label="Поиск по сессиям"></label>
   <nav id="sessions" aria-label="Сессии"></nav>
   <nav class="tools"><button id="nav-schedule"></button><button id="nav-plugins"></button><button id="nav-models"></button></nav>
 </aside>
@@ -22,9 +22,11 @@
         <textarea id="input" rows="1" placeholder="Опишите задачу" aria-label="Задача"></textarea>
         <div class="row"><button type="button" id="project"></button><select id="mode" aria-label="Права агента"></select><span class="gap"></span><button type="button" id="model"></button><select id="effort" aria-label="Глубина размышлений"></select><button id="send" aria-label="Отправить"></button></div>
       </form>
+      <div id="ideas"></div>
       <div id="usage"></div>
     </section>
     <section id="panel" hidden>
+      <div id="grip" title="Потяните, чтобы изменить ширину"></div>
       <div id="p-files"><div id="tree"></div><div id="edit"><div id="filebar"></div><div id="code"></div></div></div>
       <div id="p-term"></div>
       <div id="p-diff"></div>

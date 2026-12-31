@@ -21,7 +21,7 @@ export async function startServer({ port = 4317 } = {}) {
   agent.onEvent(all);
   agent.repair();
 
-  const brief = (s) => ({ id: s.id, title: s.title, updated: s.updated, workspace: s.workspace, scheduled: s.scheduled, running: agent.isRunning(s.id) });
+  const brief = (s) => ({ id: s.id, title: s.title, updated: s.updated, workspace: s.workspace, scheduled: s.scheduled, running: agent.isRunning(s.id), waiting: agent.isWaiting(s.id) });
   const full = (s) => ({ ...brief(s), provider: s.provider, model: s.model, effort: s.effort, mode: s.mode, usage: s.usage, log: s.log });
   const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
   const listChanged = () => all({ type: 'sessions', list: sessions.list().map(brief) });

@@ -10,6 +10,7 @@ const waiting = new Map();  // id вызова → { session, resolve }
 let broadcast = () => {};
 export const onEvent = (fn) => { broadcast = fn; };
 export const isRunning = (id) => running.has(id);
+export const isWaiting = (id) => [...waiting.values()].some((w) => w.session === id);
 
 const systemPrompt = (spec, rules) => `You are Verf, a coding agent working inside the user's project through tools.
 Project folder: ${spec.path}${spec.type === 'ssh' ? ` on the remote server ${spec.user}@${spec.host} (all tools act on that server)` : ` on the user's computer (${process.platform})`}.
@@ -144,10 +145,12 @@ async function loop(s, signal) {
 }
 function ask(s, callId, signal) {
   return new Promise((resolve) => {
-    const finish = (ok) => { signal.removeEventListener('abort', cancel); waiting.delete(callId); resolve(ok); };
+    const tell = () => broadcast({ type: 'state', session: s.id, running: true, waiting: isWaiting(s.id), title: s.title });
+    const finish = (ok) => { signal.removeEventListener('abort', cancel); waiting.delete(callId); tell(); resolve(ok); };
     const cancel = () => finish(false);
     waiting.set(callId, { session: s.id, resolve: finish });
     signal.addEventListener('abort', cancel, { once: true });
+    tell();
   });
 }
 // После перезапуска незавершённых действий быть не может: закрываем их и в журнале, и в истории для модели.
