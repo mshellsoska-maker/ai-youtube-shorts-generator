@@ -7,7 +7,7 @@ else {
   app.whenReady().then(async () => {
     server = await startServer({ port: 0 });
     nativeTheme.themeSource = 'dark';
-    const win = new BrowserWindow({ width: 1360, height: 860, minWidth: 420, minHeight: 480, title: 'Verf', autoHideMenuBar: true, backgroundColor: '#191c1d', titleBarStyle: 'hidden', titleBarOverlay: { color: '#191c1d', symbolColor: '#a0a7a5', height: 52 }, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
+    const win = new BrowserWindow({ width: 1360, height: 860, minWidth: 420, minHeight: 480, title: 'Verf', autoHideMenuBar: true, backgroundColor: '#000000', titleBarStyle: 'hidden', titleBarOverlay: { color: '#000000', symbolColor: '#a2a4ab', height: 52 }, webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true } });
     const home = new URL(server.url).origin;
     // Ссылки из ответов модели открываются в обычном браузере, а не внутри приложения.
     const outside = (url) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); };

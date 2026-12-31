@@ -1,4 +1,4 @@
-import '@fontsource-variable/golos-text'; import '@fontsource-variable/jetbrains-mono'; import '@xterm/xterm/css/xterm.css';
+import '@fontsource-variable/onest'; import '@fontsource-variable/jetbrains-mono'; import '@xterm/xterm/css/xterm.css';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { Terminal } from '@xterm/xterm';
@@ -8,7 +8,7 @@ import { keymap } from '@codemirror/view';
 import { LanguageDescription, HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
 import { tags as T } from '@lezer/highlight';
-import { icon, hero } from './art.js';
+import { icon, hero, robot } from './art.js';
 
 const $ = (id) => document.getElementById(id);
 // Весь текст попадает в страницу как текст; разметкой считаются только собственные значки (html).
@@ -86,7 +86,7 @@ function onEvent(e) {
     case 'item': st.busy = ''; if (!c.log.length) { $('log').replaceChildren(); $('ideas').replaceChildren(); $('chat').className = ''; } c.log.push(e.item); stick(() => { $('log').append(view(e.item)); drawBusy(); }); break;
     case 'delta': if (item) { item.text += e.text; later(item); } break;
     case 'output': if (item) { item.output = (item.output + e.text).slice(-20000); later(item); } break;
-    case 'patch': if (item) { Object.assign(item, e.fields); redraw(item); } break;
+    case 'patch': if (item) { Object.assign(item, e.fields); redraw(item); drawBusy(); } break;
     case 'drop': c.log = c.log.filter((i) => i.id !== e.id); $('i-' + e.id)?.remove(); break;
   }
 }
@@ -97,7 +97,7 @@ function drawSessions() {
   const mid = new Date().setHours(0, 0, 0, 0), day = (t) => (t >= mid ? 'Сегодня' : t >= mid - 864e5 ? 'Вчера' : t >= mid - 6 * 864e5 ? 'На этой неделе' : 'Раньше');
   let seen = '';
   $('sessions').replaceChildren(...(list.length ? list.flatMap((s) => [day(s.updated) !== seen && h('.day', {}, seen = day(s.updated)), h('.s' + (s.id === st.cur?.id ? '.on' : '') + (s.waiting ? '.wait' : s.running ? '.run' : ''), {},
-    h('button.t', { onclick: guard(() => openSession(s.id)) }, h('b', {}, s.title), h('small', {}, s.waiting ? 'Ждёт вашего решения' : s.running ? 'Работает' : where(s.workspace) + (s.scheduled ? ', по расписанию' : ''))),
+    h('button.t', { onclick: guard(() => openSession(s.id)) }, h('b', {}, s.title), (s.waiting || s.running || s.scheduled || JSON.stringify(s.workspace) !== JSON.stringify(st.spec)) && h('small', {}, s.waiting ? 'Ждёт вашего решения' : s.running ? 'Работает' : s.scheduled ? 'По расписанию' : where(s.workspace))),
     h('button.x', { html: icon('x'), title: 'Удалить сессию', 'aria-label': 'Удалить сессию', onclick: guard(() => removeSession(s)) }))]).filter(Boolean)
     : [h('.none', {}, st.found ? 'Ничего не найдено' : 'Здесь появятся ваши сессии')]));
 }
@@ -128,27 +128,36 @@ function drawLog() {
   $('chat').className = c?.log.length ? '' : 'start';
   if (c?.log.length) { $('ideas').replaceChildren(); log.replaceChildren(...c.log.map(view)); return drawBusy(); }
   const ready = st.providers.some((p) => p.ready && p.id !== 'ollama') || !!st.choice.model;
-  log.replaceChildren(h('.hero', {}, h('.art', { html: hero }), h('h2', {}, 'Что построим сегодня?'),
+  log.replaceChildren(h('.hero', {}, h('.say', {}, h('h2', {}, 'Что построим сегодня?'),
     !ready ? h('p', {}, 'Подключите модель: подойдёт ключ любого сервиса или свой сервер.') : !st.spec && h('p', {}, 'Откройте папку на этом компьютере или на сервере по SSH.'),
-    (!ready || !st.spec) && h('.btns', {}, !ready && h('button.btn.main', { onclick: modelsBox }, 'Подключить модель'), !st.spec && h('button.btn' + (ready ? '.main' : ''), { onclick: () => projectBox() }, 'Открыть проект'))));
-  $('ideas').replaceChildren(...(ready && st.spec ? IDEAS : []).map(([ic, t, text]) => h('button', { onclick: () => { $('input').value = text; grow(); $('input').focus(); } }, label(ic, t))));
+    (!ready || !st.spec) && h('.btns', {}, !ready && h('button.btn.main', { onclick: modelsBox }, 'Подключить модель'), !st.spec && h('button.btn' + (ready ? '.main' : ''), { onclick: () => projectBox() }, 'Открыть проект'))), h('.art', { html: hero })));
+  $('ideas').replaceChildren(...(ready && st.spec ? IDEAS : []).map(([ic, t, note, text]) => h('button', { onclick: () => { $('input').value = text; grow(); $('input').focus(); } }, label(ic, t), h('small', {}, note))));
 }
 const IDEAS = [
-  ['folder', 'Разобраться в проекте', 'Расскажи, как устроен этот проект: главные части, как они связаны и с чего начать чтение.'],
-  ['search', 'Найти ошибку', 'Найди и исправь ошибку: '],
-  ['check', 'Написать тесты', 'Напиши тесты для '],
-  ['diff', 'Проверить изменения', 'Посмотри мои незакоммиченные изменения и скажи, что в них может сломаться.'],
+  ['folder', 'Разобраться в проекте', 'Из чего состоит и с чего начать', 'Расскажи, как устроен этот проект: главные части, как они связаны и с чего начать чтение.'],
+  ['search', 'Найти ошибку', 'Опишите, что идёт не так', 'Найди и исправь ошибку: '],
+  ['check', 'Написать тесты', 'Для функции, файла или модуля', 'Напиши тесты для '],
+  ['diff', 'Проверить изменения', 'Что может сломаться до коммита', 'Посмотри мои незакоммиченные изменения и скажи, что в них может сломаться.'],
 ];
-function drawBusy() {
-  $('busy')?.remove();
-  const c = st.cur; if (!c?.running || c.log.some((i) => i.status === 'ask')) return;
-  if (st.busy) return stick(() => $('log').append(h('.busy', { id: 'busy' }, st.busy === 'write_file' ? 'Пишет файл' : st.busy === 'edit_file' ? 'Готовит правку' : 'Готовит действие')));
+// Робот под перепиской: лицо и подпись говорят, чем сейчас занят агент.
+function mood(c) {
   const last = c.log.at(-1);
-  if (last?.kind === 'text' || last?.status === 'run') return;
-  stick(() => $('log').append(h('.busy', { id: 'busy' }, 'Думает')));
+  if (c.log.some((i) => i.status === 'ask')) return ['ask', 'Жду вашего решения'];
+  if (!c.running) return last.kind === 'error' ? ['error', 'Не получилось'] : last.kind === 'note' ? ['sleep', ''] : ['happy', ''];
+  if (st.busy) return ['work', { write_file: 'Пишу файл', edit_file: 'Готовлю правку' }[st.busy] || 'Готовлю действие'];
+  if (last.status === 'run') return ['work', last.name === 'run_command' ? 'Выполняю команду' : 'Работаю'];
+  return last.kind === 'text' ? ['work', 'Отвечаю'] : ['think', 'Думаю'];
+}
+function drawBusy() {
+  const c = st.cur, old = $('busy'); if (!c?.log.length) return old?.remove();
+  const [face, text] = mood(c), key = face + text;
+  if (old?.dataset.key === key && !old.nextSibling) return;
+  const el = h('.busy.' + face, { id: 'busy' }, h('span', { html: robot(face) }), text); el.dataset.key = key;
+  stick(() => { old?.remove(); $('log').append(el); });
 }
 const NAMES = { list_dir: ['folder', 'Папка'], read_file: ['file', 'Чтение'], search: ['search', 'Поиск'], edit_file: ['pen', 'Правка'], write_file: ['pen', 'Запись'], run_command: ['term', 'Команда'] };
 const STATUS = { run: 'выполняется', ask: 'ждёт решения', ok: 'готово', fail: 'ошибка', denied: 'не выполнено' };
+const rows = (cls, sign, text) => (text ? h('pre.' + cls, {}, String(text).replace(/\n$/, '').split('\n').map((l) => h('span.l', { 'data-s': sign }, l || ' '))) : null);
 function view(i) {
   const id = 'i-' + i.id;
   if (i.kind === 'text') {
@@ -167,10 +176,10 @@ function view(i) {
   const size = i.name === 'edit_file' ? [n(a.new_text), n(a.old_text)] : i.name === 'write_file' ? [n(a.content), 0] : null;
   const d = h('details.tool.' + i.status, { id, open: i.status === 'ask' || (i.name === 'run_command' && i.status === 'run') },
     h('summary', {}, h('span', { html: icon(ic), style: 'display:flex' }), name, h('code', {}, a.command || (a.pattern ? `${a.pattern}  ${a.path || ''}` : a.path) || i.name.replace(/^mcp__/, '')),
-      size && h('span.num', {}, h('i', {}, `+${size[0]}`), size[1] > 0 && h('s', {}, `−${size[1]}`)), i.status !== 'ok' && h('em', {}, STATUS[i.status])));
+      size && h('span.num', {}, h('i', {}, `+${size[0]}`), size[1] > 0 && h('s', {}, `−${size[1]}`)), i.status !== 'ok' && i.status !== 'ask' && h('em', {}, STATUS[i.status])));
   const out = h('.out');
-  if (i.name === 'edit_file') out.append(h('pre.del', {}, a.old_text ?? ''), h('pre.add', {}, a.new_text ?? ''));
-  else if (i.name === 'write_file') out.append(h('pre.add', {}, a.content ?? ''));
+  if (i.name === 'edit_file') out.append(rows('del', '−', a.old_text), rows('add', '+', a.new_text));
+  else if (i.name === 'write_file') out.append(rows('add', '+', a.content));
   else if (i.name === 'run_command') out.append(h('pre', {}, '$ ' + a.command));
   else if (i.name.startsWith('mcp__')) out.append(h('pre', {}, JSON.stringify(a, null, 2)));
   if (i.output && !(size && i.status === 'ok')) out.append(h('pre', {}, i.output));
@@ -197,8 +206,8 @@ function sendState() { $('send').className = st.cur?.running || $('input').value
 function drawUsage() {
   const u = st.cur?.usage; if (!u || !(u.input + u.output + u.cached)) { $('usage').textContent = ''; return; }
   const n = (x) => x.toLocaleString('ru-RU');
-  const money = u.unpriced ? (u.cost ? `от $${u.cost.toFixed(4)}` : 'цена этой модели неизвестна') : `примерно $${u.cost.toFixed(4)}`;
-  $('usage').textContent = `Вход ${n(u.input)}, из кэша ${n(u.cached)}, выход ${n(u.output)} токенов, ${money}`;
+  const money = u.unpriced ? (u.cost ? `от $${u.cost.toFixed(4)}` : 'цена этой модели неизвестна') : `примерно $${u.cost.toFixed(u.cost < 0.01 ? 4 : 2)} за сессию`;
+  $('usage').textContent = money[0].toUpperCase() + money.slice(1); $('usage').title = `Вход ${n(u.input)}, из кэша ${n(u.cached)}, выход ${n(u.output)} токенов`;
 }
 async function setChoice(p) {
   Object.assign(st.choice, p);
@@ -253,9 +262,9 @@ async function drawTree() {
   const nodes = await build('.');
   if (spec !== st.spec) return;
   $('tree').replaceChildren(...(nodes.length ? nodes : [h('.empty', {}, 'Папка пуста')]));
-  if (!file) $('code').replaceChildren(h('.empty', {}, 'Выберите файл слева'));
+  if (!file) $('code').replaceChildren(h('.empty', {}, h('span', { html: robot('idle') }), 'Выберите файл слева'));
 }
-const colors = HighlightStyle.define([{ tag: [T.keyword, T.modifier], color: '#ff9179' }, { tag: [T.string, T.regexp], color: '#93cfae' }, { tag: T.comment, color: '#838b89', fontStyle: 'italic' }, { tag: [T.number, T.bool, T.null], color: '#eeb765' }, { tag: [T.function(T.variableName), T.definition(T.variableName), T.typeName, T.className, T.tagName], color: '#8fc6d8' }]);
+const colors = HighlightStyle.define([{ tag: [T.keyword, T.modifier], color: '#8ab4ff' }, { tag: [T.string, T.regexp], color: '#8fdcbf' }, { tag: T.comment, color: '#8a8d96', fontStyle: 'italic' }, { tag: [T.number, T.bool, T.null], color: '#f5c56b' }, { tag: [T.function(T.variableName), T.definition(T.variableName), T.typeName, T.className, T.tagName], color: '#c3b1ff' }]);
 async function openFile(path) {
   if (file?.dirty && file.path !== path && !await confirmBox('Не сохранять правки?', `В файле ${file.path} есть несохранённые изменения.`, 'Не сохранять')) return;
   const text = await rpc('fs.read', { spec: st.spec, path });
@@ -277,7 +286,7 @@ async function saveFile() {
 }
 async function openTerm() {
   const box = $('term-box'); box.replaceChildren();
-  const x = new Terminal({ fontFamily: '"JetBrains Mono Variable", monospace', fontSize: 13, lineHeight: 1.25, theme: { background: '#121415', foreground: '#e3e5e1', cursor: '#ff7657', selectionBackground: '#e2502f66', black: '#2e3334', red: '#f38b8b', green: '#7cc4a0', yellow: '#eeb765', blue: '#83b4e0', magenta: '#d3a0d0', cyan: '#8fc6d8', white: '#d5d9d4', brightBlack: '#838b89', brightRed: '#ffa9a0', brightGreen: '#9adbb9', brightYellow: '#f8cd8a', brightBlue: '#a5cbf0', brightMagenta: '#e4bbe1', brightCyan: '#b0dce9', brightWhite: '#f4f5f2' } }), fit = new FitAddon();
+  const x = new Terminal({ fontFamily: '"JetBrains Mono Variable", monospace', fontSize: 13, lineHeight: 1.25, theme: { background: '#0d0d0f', foreground: '#f2f3f5', cursor: '#6fa1ff', selectionBackground: '#4f8bff66', black: '#27272b', red: '#ff9d9d', green: '#7fd9b6', yellow: '#f5c56b', blue: '#7facff', magenta: '#c9a8ff', cyan: '#86d6f2', white: '#d7d8dc', brightBlack: '#8a8d96', brightRed: '#ffa9a0', brightGreen: '#9adbb9', brightYellow: '#f8cd8a', brightBlue: '#a5cbf0', brightMagenta: '#e4bbe1', brightCyan: '#b0dce9', brightWhite: '#f4f5f2' } }), fit = new FitAddon();
   const t = (term = { x, fit, id: null });
   x.loadAddon(fit); x.open(box); fit.fit();
   t.id = await rpc('term.open', { spec: st.spec, cols: x.cols, rows: x.rows });
@@ -290,7 +299,7 @@ new ResizeObserver(() => { if (tab === 'term') term?.fit.fit(); }).observe($('te
 async function drawDiff() {
   const g = await rpc('git', { spec: st.spec }), box = $('p-diff');
   if (!g.repo) return box.replaceChildren(h('.empty', {}, 'В этой папке нет репозитория Git, поэтому сравнивать не с чем.'));
-  if (!g.files.length) return box.replaceChildren(h('.empty', {}, `Изменений нет. Ветка ${g.branch}.`));
+  if (!g.files.length) return box.replaceChildren(h('.empty', {}, h('span', { html: robot('happy') }), `Изменений нет. Ветка ${g.branch}.`));
   const cls = (l) => (l.startsWith('diff ') ? '.fhead' : /^(@@|index |--- |\+\+\+ |new file|deleted)/.test(l) ? '.hunk' : l[0] === '+' ? '.add' : l[0] === '-' ? '.del' : '');
   box.replaceChildren(h('b', {}, `Ветка ${g.branch}`), h('ul.files', {}, g.files.map((f) => h('li', {}, h('b', {}, f.status === '??' ? 'нов' : f.status), f.path))),
     h('pre', {}, g.diff.split('\n').filter((l) => !/^(index [\da-f]|--- (a\/|\/dev)|\+\+\+ (b\/|\/dev))/.test(l)).slice(0, 5000).map((l) => h('div' + cls(l), {}, l.startsWith('diff ') ? l.replace(/^diff --git a\/.* b\//, '') : l || ' '))));
@@ -299,7 +308,7 @@ async function drawDiff() {
 /* Окна */
 const dlg = $('dlg'); dlg.tabIndex = -1; dlg.autofocus = touch; // на телефоне окно не должно сразу вызывать клавиатуру
 dlg.onclick = (e) => { if (e.target === dlg && e.clientY < dlg.getBoundingClientRect().top) dlg.close(); };
-function box(...kids) { dlg.replaceChildren(...kids.flat().filter(Boolean)); if (!dlg.open) dlg.showModal(); }
+function box(...kids) { dlg.replaceChildren(...kids.flat(3).filter(Boolean)); if (!dlg.open) dlg.showModal(); }
 const closeBtn = (t = 'Закрыть') => h('button.btn', { type: 'button', onclick: () => dlg.close() }, t);
 function confirmBox(title, text, yes, extra) {
   return new Promise((res) => {
@@ -371,14 +380,17 @@ function optsBox() {
     h('.foot', {}, closeBtn('Готово')));
 }
 function modelsBox() {
+  const linked = (p) => p.hasKey || (p.id === 'custom' && !!p.url), on = st.providers.filter(linked), rest = st.providers.filter((p) => !linked(p));
+  const row = (p) => {
+    const input = h('input', { type: p.editable ? 'text' : 'password', placeholder: p.editable ? 'http://адрес:порт/v1' : p.hasKey ? 'Ключ сохранён' : 'Вставьте ключ', value: p.editable ? p.url : '', autocomplete: 'off', 'aria-label': p.name });
+    const key = p.id === 'custom' && h('input', { type: 'password', placeholder: p.hasKey ? 'Ключ сохранён' : 'Ключ, если нужен', autocomplete: 'off', 'aria-label': 'Ключ своего сервера' });
+    const save = guard(async () => { const v = input.value.trim(); if (!p.editable && !v) return; Object.assign(st, await rpc('provider.save', p.editable ? { id: p.id, url: v, ...(key?.value && { key: key.value }) } : { id: p.id, key: v })); lists.delete(p.id); modelsBox(); drawLog(); });
+    return h('.rowi', {}, h('div', {}, h('b', {}, p.name), h('small', {}, p.page ? h('a', { href: p.page, target: '_blank', rel: 'noopener' }, 'Где взять ключ') : p.id === 'ollama' ? 'Модели на своём компьютере, бесплатно' : 'Любой сервер с API в формате OpenAI'), input, key), h('button.btn', { onclick: save }, 'Сохранить'),
+      p.hasKey && !p.editable && bin(`ключ ${p.name}`, async () => { Object.assign(st, await rpc('provider.save', { id: p.id, key: '' })); modelsBox(); }));
+  };
   box(h('h2', {}, 'Модели'), h('p', {}, 'Ключи хранятся только на этом компьютере. Платите напрямую сервису, по его ценам.'),
-    st.providers.map((p) => {
-      const input = h('input', { type: p.editable ? 'text' : 'password', placeholder: p.editable ? 'http://адрес:порт/v1' : p.hasKey ? 'Ключ сохранён' : 'Вставьте ключ', value: p.editable ? p.url : '', autocomplete: 'off', 'aria-label': p.name });
-      const key = p.id === 'custom' && h('input', { type: 'password', placeholder: p.hasKey ? 'Ключ сохранён' : 'Ключ, если нужен', autocomplete: 'off', 'aria-label': 'Ключ своего сервера' });
-      const save = guard(async () => { const v = input.value.trim(); if (!p.editable && !v) return; Object.assign(st, await rpc('provider.save', p.editable ? { id: p.id, url: v, ...(key?.value && { key: key.value }) } : { id: p.id, key: v })); lists.delete(p.id); modelsBox(); drawLog(); });
-      return h('.rowi', {}, h('div', {}, h('b', {}, p.name), h('small', {}, p.page ? h('a', { href: p.page, target: '_blank', rel: 'noopener' }, 'Где взять ключ') : p.id === 'ollama' ? 'Модели на своём компьютере, бесплатно' : 'Любой сервер с API в формате OpenAI'), input, key), h('button.btn', { onclick: save }, 'Сохранить'),
-        p.hasKey && !p.editable && h('button.btn', { onclick: guard(async () => { Object.assign(st, await rpc('provider.save', { id: p.id, key: '' })); modelsBox(); }) }, 'Убрать'));
-    }), h('.foot', {}, closeBtn(), h('button.btn.main', { onclick: () => modelBox() }, 'Выбрать модель')));
+    on.map(row), on.length ? h('details.more', {}, h('summary', {}, 'Другие сервисы'), rest.map(row)) : rest.map(row),
+    h('.foot', {}, closeBtn(), h('button.btn.main', { onclick: () => modelBox() }, 'Выбрать модель')));
 }
 const lists = new Map();
 async function modelBox(pid) {
@@ -400,32 +412,34 @@ async function modelBox(pid) {
   }
   show();
 }
-function pluginsBox() {
+function pluginsBox(add = !st.plugins.length) {
   const name = field('Название', { placeholder: 'files' }), cmd = field('Команда запуска', { placeholder: 'npx -y пакет аргумент' }), bad = h('.bad');
   const save = async (p) => { bad.textContent = 'Запускаю…'; try { Object.assign(st, await rpc('plugin.save', p)); pluginsBox(); } catch (e) { bad.textContent = `Не получилось: ${e.message}`; } };
   const split = (s) => (s.match(/"[^"]*"|'[^']*'|\S+/g) || []).map((x) => x.replace(/^(["'])(.*)\1$/, '$2'));
   box(h('h2', {}, 'Плагины'), h('p', {}, 'Серверы MCP дают агенту новые инструменты. Плагин запускается как программа с вашими правами, ставьте только те, которым доверяете. Изменения действуют в новых сессиях.'),
-    st.plugins.map((p) => h('.rowi.list', {}, h('div', {}, h('b', {}, p.name), h('small', {}, [p.command, ...p.args].join(' '))), h('button.btn', { onclick: () => save({ ...p, enabled: !p.enabled }) }, p.enabled ? 'Выключить' : 'Включить'), h('button.btn', { onclick: guard(async () => { Object.assign(st, await rpc('plugin.delete', { id: p.id })); pluginsBox(); }) }, 'Удалить'))),
-    name.el, cmd.el, bad, h('.foot', {}, closeBtn(), h('button.btn.main', { onclick: () => { const [command, ...args] = split(cmd.input.value); save({ name: name.input.value, command, args }); } }, 'Добавить')));
+    st.plugins.map((p) => h('.rowi.list', {}, h('div', {}, h('b', {}, p.name), h('small', {}, [p.command, ...p.args].join(' '))), toggle(p.name, p.enabled, () => save({ ...p, enabled: !p.enabled })), bin(p.name, async () => { Object.assign(st, await rpc('plugin.delete', { id: p.id })); pluginsBox(); }))),
+    add && [name.el, cmd.el], bad, h('.foot', {}, closeBtn(), h('button.btn.main', { onclick: () => { if (!add) return pluginsBox(true); const [command, ...args] = split(cmd.input.value); save({ name: name.input.value, command, args }); } }, add ? 'Добавить' : 'Новый плагин')));
 }
+const toggle = (name, on, fn) => h('input.sw', { type: 'checkbox', checked: on, 'aria-label': `Включить «${name}»`, onchange: fn });
+const bin = (name, fn) => h('button.icon', { html: icon('trash'), title: 'Удалить', 'aria-label': `Удалить «${name}»`, onclick: guard(fn) });
 const DAYS = [[1, 'пн'], [2, 'вт'], [3, 'ср'], [4, 'чт'], [5, 'пт'], [6, 'сб'], [0, 'вс']];
-function scheduleBox() {
+function scheduleBox(add = !st.schedule.length) {
   const name = field('Название', { placeholder: 'Утренняя проверка' }), prompt = field('Задание', { tag: 'textarea', rows: 3 }), time = field('Время', { type: 'time', value: '09:00' }), mode = field('Права агента', { tag: 'select' }), bad = h('.bad');
   mode.input.append(...MODES.map(([v, t]) => h('option', { value: v }, t))); mode.input.value = 'edits';
   const days = DAYS.map(([d, t]) => h('label', {}, h('input', { type: 'checkbox', value: d, checked: d > 0 && d < 6 }), t));
   const save = async (t) => { try { Object.assign(st, await rpc('task.save', t)); scheduleBox(); } catch (e) { bad.textContent = e.message; } };
   const { provider, model, effort } = choice();
   box(h('h2', {}, 'Расписание'), h('p', {}, 'Задания выполняются, пока Verf запущен. Действия, на которые нужны права, ждут вашего решения в сессии.'),
-    st.schedule.map((t) => h('.rowi.list', {}, h('div', {}, h('b', {}, t.name), h('small', {}, `${t.time}, ${DAYS.filter(([d]) => t.days.includes(d)).map((d) => d[1]).join(' ')}. ${where(t.workspace)}, ${t.model}`)), h('button.btn', { onclick: () => save({ ...t, enabled: !t.enabled }) }, t.enabled ? 'Выключить' : 'Включить'), h('button.btn', { onclick: guard(async () => { Object.assign(st, await rpc('task.delete', { id: t.id })); scheduleBox(); }) }, 'Удалить'))),
-    name.el, prompt.el, h('.two', {}, time.el, mode.el), h('.days', {}, days), h('p', {}, st.spec && model ? `Проект ${where(st.spec)}, модель ${model}` : 'Сначала откройте проект и выберите модель.'), bad,
-    h('.foot', {}, closeBtn(), h('button.btn.main', { onclick: () => save({ name: name.input.value, prompt: prompt.input.value, time: time.input.value, mode: mode.input.value, days: days.map((d) => d.querySelector('input')).filter((i) => i.checked).map((i) => Number(i.value)), workspace: st.spec, provider, model, effort, enabled: true }) }, 'Добавить')));
+    st.schedule.map((t) => h('.rowi.list', {}, h('div', {}, h('b', {}, t.name), h('small', {}, `${t.time}, ${DAYS.filter(([d]) => t.days.includes(d)).map((d) => d[1]).join(' ')}. ${where(t.workspace)}, ${modelName(t.model)}`)), toggle(t.name, t.enabled, () => save({ ...t, enabled: !t.enabled })), bin(t.name, async () => { Object.assign(st, await rpc('task.delete', { id: t.id })); scheduleBox(); }))),
+    add && [name.el, prompt.el, h('.two', {}, time.el, mode.el), h('.days', {}, days), h('p', {}, st.spec && model ? `Проект ${where(st.spec)}, модель ${modelName(model)}` : 'Сначала откройте проект и выберите модель.')], bad,
+    h('.foot', {}, closeBtn(), h('button.btn.main', { onclick: () => (!add ? scheduleBox(true) : save({ name: name.input.value, prompt: prompt.input.value, time: time.input.value, mode: mode.input.value, days: days.map((d) => d.querySelector('input')).filter((i) => i.checked).map((i) => Number(i.value)), workspace: st.spec, provider, model, effort, enabled: true })) }, add ? 'Добавить' : 'Новое задание')));
 }
 
 /* Запуск */
-for (const [id, ic, t, fn] of [['new', 'plus', 'Новая сессия', newSession], ['nav-schedule', 'clock', 'Расписание', scheduleBox], ['nav-plugins', 'plug', 'Плагины', pluginsBox], ['nav-models', 'key', 'Модели', modelsBox]]) { $(id).replaceChildren(...label(ic, t)); $(id).onclick = fn; }
+for (const [id, ic, t, fn] of [['new', 'plus', 'Новая сессия', newSession], ['nav-schedule', 'clock', 'Расписание', scheduleBox], ['nav-plugins', 'plug', 'Плагины', pluginsBox], ['nav-models', 'key', 'Модели', modelsBox]]) { $(id).replaceChildren(...label(ic, t)); $(id).onclick = () => fn(); }
 const fold = (on) => { document.body.classList.toggle('wide', on); localStorage.wide = document.body.classList.contains('wide') ? 1 : ''; };
 fold(!!localStorage.wide);
-$('fold').innerHTML = $('menu').innerHTML = icon('side'); $('find-i').innerHTML = icon('search'); $('fold').onclick = () => fold(true);
+$('mark').innerHTML = robot(); $('fold').innerHTML = $('menu').innerHTML = icon('side'); $('find-i').innerHTML = icon('search'); $('fold').onclick = () => fold(true);
 $('menu').onclick = (e) => { e.stopPropagation(); if (innerWidth <= 720) $('side').classList.toggle('on'); else fold(false); };
 addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || dlg.open || e.target.closest?.('.xterm, .cm-editor')) return;
@@ -466,4 +480,7 @@ if (touch && window.visualViewport) {
   };
   vv.addEventListener('resize', fit); fit();
 }
+// Робот на стартовом экране следит за курсором, а когда вы пишете, смотрит на текст.
+const look = (x, y) => { const e = document.querySelector('.hero .look'); if (!e) return; const r = e.getBoundingClientRect(), dx = x - r.left - r.width / 2, dy = y - r.top - r.height / 2, d = Math.hypot(dx, dy) || 1, k = Math.min(1, d / 160); e.style.transform = `translate(${(dx / d * 11 * k).toFixed(1)}px, ${(dy / d * 7 * k).toFixed(1)}px)`; };
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches) { addEventListener('pointermove', (e) => look(e.clientX, e.clientY), { passive: true }); $('input').addEventListener('input', () => { const r = $('input').getBoundingClientRect(); look(r.left + Math.min(r.width, $('input').value.length * 9), r.bottom); }); }
 connect();
