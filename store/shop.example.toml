@@ -29,15 +29,105 @@ message = "Спасибо! Гайд здесь: https://example.com/guide"
 # Посмотреть список и цены без ключей: python -m store skins
 [skins]
 usd_rub = 95          # во сколько рублей вам обходится $1 на балансе LIS-SKINS
-commission = 0.20     # комиссия Playerok вместе с выводом: 0.20 = 20%
-image = "skin.jpg"    # картинка для всех объявлений
-auto = 10             # сколько ходовых скинов выбрать самому, 0 = только names
-names = ["AK-47 | Redline (Field-Tested)"]  # эти выставлять всегда
+commission = 0.20     # комиссия Playerok для скинов 20%; вывод денег добавьте сюда же
+margin = 0.03         # прибыль сверх закупки и комиссии, 0.03 = 3%
+min_profit = 5        # но не меньше стольких рублей
+daily_limit_usd = 50  # больше этого за сутки не тратить
+covers = "store/covers"  # обложки; для скинов без своей впишите общую: image = "skin.jpg"
+auto = 0              # добрать столько ходовых скинов сверх списка (нужна image)
 min_usd = 3           # диапазон закупки для auto
 max_usd = 30
-margin = 0.10         # прибыль сверх закупки и комиссии, 0.10 = 10%
-min_profit = 30       # но не меньше стольких рублей
-daily_limit_usd = 50  # больше этого за сутки не тратить
-# game = "cs2"        # страница игры на Playerok: playerok.com/cs2
+# game = "counter-strike-2"  # страница игры на Playerok
 # category = "Скины"  # раздел в ней
 # obtaining = ""      # способ получения, если их несколько (бот подскажет)
+# Отобраны 31.12.2026: дешевле самой низкой цены FunPay и в плюс при комиссии 20%.
+names = [
+    "Desert Eagle | Code Red (Well-Worn)",
+    "AWP | Green Energy (Battle-Scarred)",
+    "AWP | Chromatic Aberration (Field-Tested)",
+    "AWP | Electric Hive (Field-Tested)",
+    "UMP-45 | K.O. Factory (Minimal Wear)",
+    "M4A4 | Tooth Fairy (Field-Tested)",
+    "USP-S | Cortex (Field-Tested)",
+    "AWP | Ice Coaled (Battle-Scarred)",
+    "P250 | Epicenter (Field-Tested)",
+    "Glock-18 | Bullet Queen (Field-Tested)",
+    "AK-47 | Slate (Field-Tested)",
+    "AWP | Atheris (Battle-Scarred)",
+    "AK-47 | Ice Coaled (Field-Tested)",
+    "MAC-10 | Disco Tech (Field-Tested)",
+    "USP-S | Kill Confirmed (Battle-Scarred)",
+    "AWP | Atheris (Field-Tested)",
+    "USP-S | Jawbreaker (Battle-Scarred)",
+    "M4A1-S | Black Lotus (Field-Tested)",
+    "StatTrak™ Sawed-Off | Apocalypto (Factory New)",
+    "Glock-18 | Shinobu (Field-Tested)",
+    "AUG | Lapis Lazuli (Battle-Scarred)",
+    "MP7 | Fade (Factory New)",
+    "M4A1-S | Stratosphere (Minimal Wear)",
+    "AWP | Exothermic (Battle-Scarred)",
+    "MP9 | Hypnotic (Factory New)",
+    "Tec-9 | Decimator (Field-Tested)",
+    "Tec-9 | Whiteout (Minimal Wear)",
+    "Galil AR | Rainbow Spoon (Minimal Wear)",
+    "AK-47 | Head Shot (Field-Tested)",
+    "Glock-18 | Moonrise (Factory New)",
+    "M4A1-S | Player Two (Field-Tested)",
+    "M4A4 | Hellish (Field-Tested)",
+    "M4A4 | Neo-Noir (Field-Tested)",
+    "AWP | Queen's Gambit (Battle-Scarred)",
+    "AK-47 | Crossfade (Factory New)",
+    "M4A1-S | Nightmare (Battle-Scarred)",
+    "USP-S | Ticket to Hell (Factory New)",
+    "AK-47 | Steel Delta (Minimal Wear)",
+    "Desert Eagle | Sputnik (Minimal Wear)",
+    "P250 | Vino Primo (Minimal Wear)",
+    "AK-47 | Rat Rod (Minimal Wear)",
+    "Desert Eagle | Heat Treated (Minimal Wear)",
+    "Desert Eagle | Directive (Minimal Wear)",
+    "AWP | PAW (Factory New)",
+    "P250 | Epicenter (Minimal Wear)",
+    "M4A1-S | Party Animal (Field-Tested)",
+    "SG 553 | Pulse (Minimal Wear)",
+    "SSG 08 | Big Iron (Minimal Wear)",
+    "AK-47 | Slate (Minimal Wear)",
+    "P250 | Muertos (Field-Tested)",
+    "P250 | Franklin (Factory New)",
+    "Desert Eagle | Mecha Industries (Field-Tested)",
+    "AWP | Worm God (Factory New)",
+    "Glock-18 | Vogue (Field-Tested)",
+    "P250 | Asiimov (Minimal Wear)",
+    "AWP | The End (Minimal Wear)",
+    "SG 553 | Cyrex (Minimal Wear)",
+    "M4A1-S | Decimator (Battle-Scarred)",
+    "Glock-18 | AXIA (Minimal Wear)",
+    "USP-S | Monster Mashup (Field-Tested)",
+    "AK-47 | Point Disarray (Battle-Scarred)",
+    "AWP | Printstream (Battle-Scarred)",
+    "AWP | Queen's Gambit (Field-Tested)",
+    "Five-SeveN | Monkey Business (Field-Tested)",
+    "Glock-18 | Fully Tuned (Field-Tested)",
+    "M4A1-S | Nightmare (Field-Tested)",
+    "USP-S | Printstream (Minimal Wear)",
+    "AWP | Redline (Field-Tested)",
+    "M4A1-S | Vaporwave (Field-Tested)",
+    "AK-47 | Aphrodite (Well-Worn)",
+    "AK-47 | Midnight Laminate (Factory New)",
+    "Glock-18 | Water Elemental (Minimal Wear)",
+    "M4A1-S | Black Lotus (Factory New)",
+    "USP-S | Kill Confirmed (Well-Worn)",
+    "AK-47 | Nouveau Rouge (Field-Tested)",
+    "AK-47 | Aphrodite (Field-Tested)",
+    "AWP | Green Energy (Minimal Wear)",
+    "AK-47 | Breakthrough (Factory New)",
+    "USP-S | Printstream (Battle-Scarred)",
+    "M4A1-S | Leaded Glass (Field-Tested)",
+    "AK-47 | Safety Net (Field-Tested)",
+    "AK-47 | Frontside Misty (Battle-Scarred)",
+    "Glock-18 | Shinobu (Battle-Scarred)",
+    "M4A1-S | Stratosphere (Battle-Scarred)",
+    "MP7 | Fade (Field-Tested)",
+    "AK-47 | Searing Rage (Battle-Scarred)",
+    "M4A4 | Desolate Space (Field-Tested)",
+    "AWP | The End (Field-Tested)",
+]

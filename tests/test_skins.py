@@ -137,18 +137,22 @@ def test_listing_follows_the_supplier(shop):
     assert item["price"] == 1375 and item["status"] == "APPROVED"  # (1000 + 100) / 0.8
     shop.lis.table[AK] = (12.0, 50)
     shop.tick(sync=True)
-    assert item["price"] == 1650 and len(shop.pk.items) == 1
-    item["status"] = "SOLD"
+    # a published price can't be raised, so the listing is replaced
+    assert item["status"] == "REMOVED" and shop.pk.items["i1"]["price"] == 1650
+    shop.lis.table[AK] = (10.0, 50)
     shop.tick(sync=True)
-    assert shop.pk.items["i1"]["status"] == "APPROVED"
+    assert shop.pk.items["i1"]["price"] == 1375 and len(shop.pk.items) == 2
+    shop.pk.items["i1"]["status"] = "SOLD"
+    shop.tick(sync=True)
+    assert shop.pk.items["i2"]["status"] == "APPROVED"
     shop.lis.money = 1  # can't be bought any more
     shop.tick(sync=True)
-    assert shop.pk.items["i1"]["status"] == "REMOVED"
+    assert shop.pk.items["i2"]["status"] == "REMOVED"
     shop.lis.money = 100
     shop.tick(sync=True)
-    shop.pk.items["i2"]["status"] = "DECLINED"
+    shop.pk.items["i3"]["status"] = "DECLINED"
     shop.tick(sync=True), shop.tick(sync=True)
-    assert len(shop.pk.items) == 3 and shop.said("отклонил") == 1
+    assert len(shop.pk.items) == 4 and shop.said("отклонил") == 1
 
 
 def test_auto_keeps_what_is_already_on_sale(shop):
@@ -311,3 +315,13 @@ def test_lis_replies(monkeypatch):
 def test_config_errors(skins):
     with pytest.raises(ValueError):
         load_skins({"skins": skins})
+
+
+def test_cover_of_the_skin_is_preferred(shop, tmp_path):
+    shop.rules["covers"] = str(tmp_path)
+    assert shop.skins.image(AK) == ("a.png", b"x", "image/png")
+    shop.rules["image"] = ""
+    with pytest.raises(Rejected):
+        shop.skins.image(AK)
+    (tmp_path / "ak-47-redline-field-tested.jpg").write_bytes(b"y")
+    assert shop.skins.image(AK) == ("ak-47-redline-field-tested.jpg", b"y", "image/jpeg")

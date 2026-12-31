@@ -21,9 +21,9 @@ WEAR = {"Factory New": "прямо с завода", "Minimal Wear": "немно
 STUCK_HOURS = 6
 MAX_TRIES = 2
 DEFAULTS = {
-    "game": "cs2", "category": "Скины", "obtaining": "", "data": {}, "names": [], "auto": 0,
+    "game": "counter-strike-2", "category": "Скины", "obtaining": "", "data": {}, "names": [], "auto": 0,
     "min_usd": 3, "max_usd": 30, "min_count": 20, "margin": 0.1, "min_profit": 30,
-    "daily_limit_usd": 50, "refresh": 600,
+    "daily_limit_usd": 50, "covers": "store/covers", "image": "", "refresh": 600,
 }
 ASK_LINK = ("Здравствуйте! Чтобы получить скин, пришлите сюда вашу ссылку на обмен Steam "
             "(Инвентарь → Предложения обмена → Кто может отправлять мне предложения обмена).")
@@ -41,9 +41,9 @@ def load_skins(config):
     if "skins" not in config:
         return None
     rules = DEFAULTS | config["skins"]
-    if unknown := set(rules) - set(DEFAULTS) - {"usd_rub", "commission", "image"}:
+    if unknown := set(rules) - set(DEFAULTS) - {"usd_rub", "commission"}:
         raise ValueError(f"shop.toml: [skins]: неизвестные настройки {', '.join(sorted(unknown))}")
-    for key in ("usd_rub", "commission", "image"):
+    for key in ("usd_rub", "commission"):
         if key not in rules:
             raise ValueError(f"shop.toml: [skins]: не указано {key}")
     if not 0 <= rules["commission"] < 1 or rules["usd_rub"] <= 0 or rules["margin"] < 0:
@@ -52,6 +52,11 @@ def load_skins(config):
         raise ValueError("shop.toml: [skins]: нужен список names или число auto")
     rules["net"] = lambda price: price * (1 - rules["commission"])
     return rules
+
+
+def slug(name):
+    """File name of a cover: "StatTrak™ AWP | Atheris (Field-Tested)" -> stattrak-awp-atheris-field-tested"""
+    return re.sub(r"[^a-z0-9]+", "-", name.lower().replace("™", "")).strip("-")
 
 
 class Lis:
@@ -166,7 +171,7 @@ class Skins:
     def describe(name):
         wear = re.search(r"\(([^()]*)\)$", name)
         wear = WEAR.get(wear[1], "") if wear else ""
-        title = f"{name} | {wear} | автовыдача" if wear else f"{name} | автовыдача"
+        title = f"{name} | {wear}" if wear else name
         return title, DESCRIPTION.format(name=name, wear=wear or "нет")
 
     def tick(self, client):
@@ -201,16 +206,25 @@ class Skins:
         missing = [n for n in plan if n not in taken][:self.PER_PASS]
         if missing:
             category = self.category(client)
-            with open(self.rules["image"], "rb") as f:
-                kind = "png" if self.rules["image"].lower().endswith("png") else "jpeg"
-                image = (os.path.basename(self.rules["image"]), f.read(), "image/" + kind)
         for name in missing:
             title, text = self.describe(name)
             price = plan[name][1]
-            item = client.create(category | {"name": title, "description": text, "price": price}, image)
+            item = client.create(category | {"name": title, "description": text, "price": price},
+                                 self.image(name))
             self.db.con.execute("INSERT INTO listings VALUES(?,?,?,?,'draft')", (item, name, title, price))
             self.publish(client, item, price)
             self.notify(f"🆕 Выставлен: {name}\n{price} ₽, закупка сейчас ${plan[name][0]:.2f}")
+
+    def image(self, name):
+        """The cover of this very skin from the `covers` folder, or the common picture."""
+        path = os.path.join(self.rules["covers"], slug(name) + ".jpg")
+        if not os.path.exists(path):
+            path = self.rules["image"]
+        if not path:
+            raise Rejected(f"нет обложки для {name}: добавьте её в covers или укажите общую image")
+        with open(path, "rb") as f:
+            kind = "png" if path.lower().endswith("png") else "jpeg"
+            return os.path.basename(path), f.read(), "image/" + kind
 
     def mark(self, item, **values):
         for key, value in values.items():
@@ -238,6 +252,10 @@ class Skins:
             self.mark(item, state="gone")
             return True
         price = target[1]
+        if status == "APPROVED" and now["price"] < price * 0.98:
+            client.remove(item)  # a published price can only go down: list the skin anew
+            self.mark(item, state="gone")
+            return False
         if status in ("APPROVED", "DRAFT") and not price * 0.98 <= now["price"] <= price * 1.03:
             client.reprice(item, price)
             self.mark(item, price=price)
