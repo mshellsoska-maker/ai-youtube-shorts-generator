@@ -1,3 +1,5 @@
+import sqlite3
+import tempfile
 import unittest
 
 from skin_arbitrage.bot import Bot, Config
@@ -146,20 +148,51 @@ class ChatTest(unittest.TestCase):
     def test_whole_deal_with_buttons(self):
         bot = make(None)
         bot.press("took:1")
-        self.assertIn("Нужно число", bot.command("дорого"))
-        self.assertIn("$9.50", bot.command("9,5"))
+        self.assertIn("Не понял", bot.command("дорого"))
+        self.assertIn("$19.00", bot.command("2 9,5")[0])
         text, rows = bot.command("📂 Мои сделки")
         self.assertEqual(rows[0][0]["callback_data"], "sold:1")
         bot.press("sold:1")
-        self.assertIn("+$1.50", bot.command("11"))
+        self.assertIn("Не понял", bot.command("11"))
+        self.assertIn("только 2", bot.command("3 11"))
+        bot.press("sold:1")
+        text = bot.command("1 11")
+        self.assertIn("+$1.50", text)
+        self.assertIn("Осталось продать: <b>1 шт.", text)
+        bot.press("sold:1")
+        self.assertIn("−$0.50", bot.command("9"))
+        self.assertIn("+$1.00", bot.command("/stats"))
+        self.assertIn("Продано: 2 шт.", bot.command("/stats"))
         self.assertEqual(bot.command("/deals")[1], [])
 
     def test_same_price_button_records_once(self):
         bot = make(None)
         bot.press("took:1")
-        self.assertIn("записана", bot.press("same:1"))
-        self.assertIn("Уже", bot.press("same:1"))
-        self.assertEqual(len(bot.journal.active()), 1)
+        self.assertIn("записана", bot.press("same:1:5")[0])
+        self.assertEqual(bot.journal.active()[0]["qty"], 5)
+        self.assertIn("Уже", bot.press("same:1:5"))
+        self.assertIn("убрана", bot.press("undo:1"))
+        self.assertEqual(bot.journal.active(), [])
+
+    def test_bad_quantities_rejected(self):
+        bot = make(None)
+        bot.press("took:1")
+        for text in ("3", "0 5", "1.5 5", "3 0", "1 2 3"):
+            self.assertIn("Не понял", bot.command(text))
+        self.assertIn("3 шт. по $1.63", bot.command("3 шт по $1,63")[0])
+
+    def test_old_database_gets_quantity(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/old.db"
+            db = sqlite3.connect(path)
+            db.execute("CREATE TABLE deals (id INTEGER PRIMARY KEY, route TEXT, name TEXT, "
+                       "buy REAL, sell_net REAL, status TEXT, custom_id TEXT UNIQUE, "
+                       "created TEXT DEFAULT CURRENT_TIMESTAMP, closed TEXT)")
+            db.execute("INSERT INTO deals (route, name, buy, status) "
+                       "VALUES ('steam_lis', 'A', 2, 'open')")
+            db.commit()
+            db.close()
+            self.assertEqual(Journal(path).active()[0]["qty"], 1)
 
     def test_panel_button_cancels_question(self):
         bot = make(None)
