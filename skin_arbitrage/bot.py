@@ -3,7 +3,7 @@ import json
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html import escape
 from urllib.parse import quote
 
@@ -13,29 +13,33 @@ from dotenv import load_dotenv
 from .card import render
 from .journal import Journal
 from .lis import LisClient, LisError, LisUnknown
-from .market import LIS_STEAM, STEAM_LIS, current_net, load_prices, scan, split_name
+from .market import LIS_STEAM, PLACES, STEAM_LIS, current_net, load_prices, scan, split_name
 
 TITLES = {
     LIS_STEAM: "LIS → Steam · плюс на кошелёк Steam",
     STEAM_LIS: "Steam → LIS · плюс деньгами",
 }
 COMMANDS = {
-    "scan": "Найти сделки сейчас",
+    "steam_lis": "Купить в Steam, продать на LIS",
+    "lis_steam": "Купить на LIS, продать в Steam",
     "deals": "Открытые сделки",
     "stats": "Моя прибыль",
     "report": "Проверить старые сигналы без денег",
     "balance": "Баланс LIS-SKINS",
     "help": "Все команды",
 }
+PAGE = 5  # cards per search
 PANEL = {  # buttons at the bottom of the chat
-    "🔍 Найти сделки": "/scan",
+    "🟡 Steam → LIS": "/steam_lis",
+    "🔵 LIS → Steam": "/lis_steam",
     "📂 Мои сделки": "/deals",
     "📊 Прибыль": "/stats",
     "🧪 Проверка": "/report",
 }
 HELP = """<b>Всё управление – кнопками внизу</b>
 
-🔍 <b>Найти сделки</b> – что выгодно сейчас
+🟡 <b>Steam → LIS</b> – купить в Steam, продать на LIS за деньги
+🔵 <b>LIS → Steam</b> – купить на LIS, продать в Steam на баланс
 📂 <b>Мои сделки</b> – что куплено, там же кнопка «Продал»
 📊 <b>Прибыль</b> – сколько заработано
 🧪 <b>Проверка</b> – были бы старые сигналы в плюсе
@@ -116,13 +120,13 @@ class Bot:
     def caption(self, s):
         # Above this price the deal drops below MIN_ROI.
         limit = s.sell_net / (1 + self.cfg.min_roi)
-        buy_at, sell_at = ("Steam", "LIS") if s.route == STEAM_LIS else ("LIS", "Steam")
+        buy_at, sell_at = PLACES[s.route]
         weapon, finish, wear = split_name(s.name)
         title = f"{weapon} | {finish}" if weapon else finish
         parts = [
             f"<b>{escape(title)}</b>" + (f"\n{escape(wear)}" if wear else ""),
-            f"🛒 Купить в {buy_at}:  <b>${s.buy:.2f}</b>\n"
-            f"💵 На руки с {sell_at}:  <b>${s.sell_net:.2f}</b>\n"
+            f"🛒 Купить {buy_at}:  <b>${s.buy:.2f}</b>\n"
+            f"💵 На руки {sell_at}:  <b>${s.sell_net:.2f}</b>\n"
             f"📈 Плюс по расчёту:  <b>{money(s.profit)}</b>  ({percent(s.roi)})",
             f"<blockquote>✅ До <b>${limit:.2f}</b> – можно брать\n"
             f"⛔️ Дороже – пропусти</blockquote>",
@@ -132,7 +136,7 @@ class Bot:
     def send_card(self, signal, buttons):
         self.tg("sendPhoto", files={"photo": ("deal.png", render(signal), "image/png")},
                 chat_id=self.chat_id, caption=self.caption(signal), parse_mode="HTML",
-                reply_markup=json.dumps({"inline_keyboard": [buttons]}))
+                reply_markup=json.dumps({"inline_keyboard": buttons}))
 
     def setup(self):
         """Command menu and profile texts; cosmetic, so failures are ignored."""
@@ -147,25 +151,40 @@ class Bot:
         except ConnectionError as e:
             print("setup:", e, flush=True)
 
-    def send_signals(self, only_new, limit=5):
-        signals = self.scanner(self.cfg)
-        sent = 0
-        for route in TITLES:
-            fresh = [s for s in signals if s.route == route
-                     and not (only_new and self.journal.recently_sent(s))]
-            for s in fresh[:limit]:
-                steam = {"text": "Открыть в Steam", "url":
-                         "https://steamcommunity.com/market/listings/730/" + quote(s.name)}
-                signal_id = self.journal.add_signal(s)
-                buttons = [steam]
-                if route == LIS_STEAM and self.lis:
-                    buttons.append({"text": f"Купить ≤ ${s.buy:.2f}",
-                                    "callback_data": f"buy:{signal_id}"})
-                else:
-                    buttons.append({"text": "✅ Купил", "callback_data": f"took:{signal_id}"})
-                self.send_card(s, buttons)
-                sent += 1
-        return sent
+    def send_signal(self, s):
+        signal_id = self.journal.add_signal(s)
+        links = [{"text": "Открыть в Steam", "url":
+                  "https://steamcommunity.com/market/listings/730/" + quote(s.name)}]
+        if s.url:
+            links.append({"text": "Открыть на LIS", "url": s.url})
+        if s.route == LIS_STEAM:
+            links.reverse()  # the place to buy comes first
+        actions = [{"text": "✅ Купил", "callback_data": f"took:{signal_id}"}]
+        if s.route == LIS_STEAM and self.lis:
+            actions = [{"text": f"Купить ≤ ${s.buy:.2f}", "callback_data": f"buy:{signal_id}"}]
+        self.send_card(s, [links, actions])
+
+    def notify(self):
+        """Periodic scan of cfg.routes: only deals not shown in the last day."""
+        fresh = [s for s in self.scanner(self.cfg) if not self.journal.recently_sent(s)]
+        for s in fresh[:PAGE]:
+            self.send_signal(s)
+
+    def search(self, route, offset=0):
+        found = self.scanner(replace(self.cfg, routes=route))
+        page = found[offset:offset + PAGE]
+        if not page:
+            return f"<b>{TITLES[route]}</b>\n\n" + (
+                "Больше сделок нет." if offset else "Подходящих сделок сейчас нет.")
+        for s in page:
+            self.send_signal(s)
+        end = offset + len(page)
+        text = (f"<b>{TITLES[route]}</b>\n\nПоказаны {offset + 1}–{end} из {len(found)}, "
+                "сначала самые выгодные.")
+        if route == LIS_STEAM:
+            text += "\nДеньги от продажи останутся на балансе Steam, вывести их нельзя."
+        more = [[{"text": "➡️ Ещё", "callback_data": f"more:{end}:{route}"}]]
+        return text, more if end < len(found) else []
 
     def buy(self, signal_id):
         s = self.journal.signal(signal_id)
@@ -217,9 +236,9 @@ class Bot:
                         self.journal.set_status(d["id"], "cancelled" if returned else "open")
                         status = "возврат: " + returned if returned else skin["status"]
                         note = f"\n    {escape(status)}"
-            where = "LIS" if d["route"] == LIS_STEAM else "Steam"
+            where = PLACES[d["route"]][0]
             lines.append(f"<b>№{d['id']}  {escape(d['name'])}</b>\n"
-                         f"    {d['qty']} шт. по ${d['buy']:.2f} в {where}, "
+                         f"    {d['qty']} шт. по ${d['buy']:.2f} {where}, "
                          f"всего ${d['qty'] * d['buy']:.2f}{note}")
         if not lines:
             return "Открытых сделок нет."
@@ -302,6 +321,8 @@ class Bot:
         action, _, arg = data.partition(":")
         arg, _, qty = arg.partition(":")
         target = int(arg)
+        if action == "more" and qty in TITLES:
+            return self.search(qty, target)
         if action == "buy":
             return self.buy(target)
         if action == "report":
@@ -309,7 +330,7 @@ class Bot:
         if action == "took":
             s = self.journal.signal(target)
             if not s:
-                return "Сигнал не найден. Нажми «Найти сделки»."
+                return "Сигнал не найден. Запусти поиск ещё раз."
             self.waiting = ("took", target)
             return (f"<b>{escape(s.name)}</b>\n\n"
                     "Отправь <b>количество и цену за штуку</b> через пробел:\n"
@@ -341,7 +362,7 @@ class Bot:
         return HELP
 
     def command(self, text):
-        """Text message. Returns text, (text, button rows), or None."""
+        """Text message. Returns text, or (text, button rows)."""
         text = text.strip()
         if self.waiting and not text.startswith("/") and text not in PANEL:
             try:
@@ -353,8 +374,8 @@ class Bot:
         cmd, _, rest = PANEL.get(text, text).partition(" ")
         cmd = cmd.split("@")[0]
         try:
-            if cmd == "/scan":
-                return None if self.send_signals(only_new=False) else "Подходящих сделок нет."
+            if cmd in ("/steam_lis", "/lis_steam"):
+                return self.search(cmd[1:])
             if cmd == "/report":
                 if not rest:
                     return ("За какой срок проверить сигналы?", [[
@@ -416,7 +437,7 @@ class Bot:
             try:
                 if self.chat_id and time.time() >= next_scan:
                     next_scan = time.time() + interval
-                    self.send_signals(only_new=True)
+                    self.notify()
                 for update in self.tg("getUpdates", offset=offset, timeout=50):
                     offset = update["update_id"] + 1
                     self.handle(update)

@@ -64,6 +64,13 @@ class MarketTest(unittest.TestCase):
         self.assertEqual([s.name for s in find_signals(lis, prices, Config())], ["B"])
         self.assertEqual(find_signals(lis, prices, Config(max_price=6)), [])
 
+    def test_locked_skins_are_not_offered_for_buying(self):
+        cfg = Config(routes=LIS_STEAM)
+        item = {"name": "A", "price": 10, "unlocked_price": 11, "count": 50}
+        self.assertEqual(find_signals([item], {"A": steam(13.8)}, cfg)[0].buy, 11)
+        item["unlocked_price"] = None
+        self.assertEqual(find_signals([item], {"A": steam(13.8)}, cfg), [])
+
     def test_volatile_price_skipped(self):
         prices = {"A": {**steam(13.8), "last_30d": 20}}
         self.assertEqual(find_signals([{"name": "A", "price": 10, "count": 50}], prices, Config()), [])
@@ -201,10 +208,30 @@ class ChatTest(unittest.TestCase):
         self.assertIn("кнопками", bot.command("5"))
         self.assertEqual(bot.journal.active(), [])
 
+    def test_search_each_way_with_paging(self):
+        signals = [Signal(r, f"{r}{i}", 1, 2, 50, "https://lis-skins.com/x")
+                   for r in (STEAM_LIS, LIS_STEAM) for i in range(7)]
+        bot = make(None)
+        bot.scanner = lambda cfg: [s for s in signals if s.route in cfg.routes.split(",")]
+        bot.send_card = lambda s, rows: cards.append((s.name, rows))
+        cards = []
+        text, rows = bot.command("🔵 LIS → Steam")
+        self.assertEqual([c[0] for c in cards], [f"lis_steam{i}" for i in range(5)])
+        self.assertEqual(cards[0][1][0][0]["text"], "Открыть на LIS")
+        self.assertIn("1–5 из 7", text)
+        text, rows = bot.press(rows[0][0]["callback_data"])
+        self.assertEqual((len(cards), rows), (7, []))
+        bot.command("🟡 Steam → LIS")
+        self.assertEqual(cards[7][0], "steam_lis0")
+        self.assertEqual(cards[7][1][0][0]["text"], "Открыть в Steam")
+        cards.clear()
+        bot.notify()  # five were shown already, LIS -> Steam is not in routes
+        self.assertEqual([c[0] for c in cards], ["steam_lis5", "steam_lis6"])
+
     def test_panel_is_sent_with_text(self):
         bot = make(None)
         bot.send("hi")
-        self.assertIn("🔍 Найти сделки", bot.calls[0][1]["reply_markup"]["keyboard"][0])
+        self.assertIn("🔵 LIS → Steam", bot.calls[0][1]["reply_markup"]["keyboard"][0])
 
     def test_strangers_ignored(self):
         bot = make(None)

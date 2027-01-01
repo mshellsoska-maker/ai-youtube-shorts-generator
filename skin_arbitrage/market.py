@@ -10,6 +10,7 @@ STEAM_PRICES = "https://prices.csgotrader.app/latest/steam.json"
 
 LIS_STEAM = "lis_steam"  # buy on LIS for cash, sell on Steam for wallet funds
 STEAM_LIS = "steam_lis"  # buy on Steam with wallet funds, sell on LIS for cash
+PLACES = {STEAM_LIS: ("в Steam", "с LIS"), LIS_STEAM: ("на LIS", "со Steam")}
 
 # Seller asks on these are often fantasy numbers nobody pays.
 ILLIQUID = re.compile(r"Graffiti|Charm|Sticker|Souvenir|Patch|Music Kit")
@@ -22,6 +23,7 @@ class Signal:
     buy: float
     sell_net: float
     count: int
+    url: str = ""  # LIS-SKINS page
 
     @property
     def profit(self):
@@ -62,13 +64,20 @@ def find_signals(lis, steam, cfg):
         if not cfg.min_price <= price <= cfg.max_price or count < cfg.min_count:
             continue
         low, high = min(prices), max(prices)
+        # Locked skins can't be delivered yet, so buy at the unlocked price.
+        unlocked = item.get("unlocked_price", price)
+        url = item.get("url") or ""
+        if not url.startswith("https://lis-skins.com/"):
+            url = ""
         if high / low > cfg.max_volatility:
             continue
         # Conservative on both sides: sell at the low, buy at the high.
-        for sig in (
-            Signal(LIS_STEAM, name, price, steam_net(low), count),
-            Signal(STEAM_LIS, name, high, round(price * (1 - cfg.lis_sell_fee), 2), count),
-        ):
+        both = [
+            Signal(STEAM_LIS, name, high, round(price * (1 - cfg.lis_sell_fee), 2), count,
+                   url)]
+        if unlocked:
+            both.append(Signal(LIS_STEAM, name, unlocked, steam_net(low), count, url))
+        for sig in both:
             # A huge spread is nearly always bad data, not a gift.
             if (sig.route in cfg.routes.split(",") and sig.buy <= cfg.max_price
                     and cfg.min_roi <= sig.roi <= cfg.max_roi):

@@ -5,7 +5,7 @@ from pathlib import Path
 import requests
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from .market import STEAM_LIS, split_name
+from .market import PLACES, split_name
 
 SKINS = ("https://raw.githubusercontent.com/ByMykel/CSGO-API/main/"
          "public/api/en/skins_not_grouped.json")
@@ -86,12 +86,12 @@ def render(signal, art=None):
                              Image.LANCZOS)
         card.paste(image, ((W - image.width) // 2, 480 - image.height // 2), image)
 
-    buy_at, sell_at = ("Steam", "LIS") if signal.route == STEAM_LIS else ("LIS", "Steam")
+    buy_at, sell_at = PLACES[signal.route]
     top, bottom, col = 716, 936, (W - 2 * PAD) / 3
     d.rounded_rectangle((PAD, top, W - PAD, bottom), 36, fill=PANEL, outline=LINE, width=2)
     for i, (label, value, tint) in enumerate((
-        (f"Купить в {buy_at}", f"${signal.buy:.2f}", WHITE),
-        (f"На руки с {sell_at}", f"${signal.sell_net:.2f}", WHITE),
+        (f"Купить {buy_at}", f"${signal.buy:.2f}", WHITE),
+        (f"На руки {sell_at}", f"${signal.sell_net:.2f}", WHITE),
         ("Плюс по расчёту", f"+${signal.profit:.2f}", GOLD),
     )):
         x = PAD + i * col
