@@ -32,6 +32,13 @@ class Signal:
         return self.profit / self.buy
 
 
+def split_name(name):
+    """'AK-47 | Redline (Field-Tested)' -> ('AK-47', 'Redline', 'Field-Tested')"""
+    rest, _, wear = name.removeprefix("★ ").partition(" (")
+    weapon, _, finish = rest.partition(" | ")
+    return (weapon, finish, wear.rstrip(")")) if finish else ("", weapon, wear.rstrip(")"))
+
+
 def steam_net(price):
     """What the seller receives when the buyer pays `price`.
 

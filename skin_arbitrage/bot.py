@@ -1,28 +1,53 @@
 """Telegram bot. Run from the repository root: python -m skin_arbitrage.bot"""
+import json
 import os
 import time
 from dataclasses import dataclass
+from html import escape
 from urllib.parse import quote
 
 import requests
 from dotenv import load_dotenv
 
+from .card import render
 from .journal import Journal
 from .lis import LisClient, LisError, LisUnknown
 from .market import LIS_STEAM, STEAM_LIS, current_net, load_prices, scan
 
 TITLES = {
-    LIS_STEAM: "LIS → Steam (прибыль на кошельке Steam)",
-    STEAM_LIS: "Steam → LIS (прибыль деньгами)",
+    LIS_STEAM: "LIS → Steam · плюс на кошелёк Steam",
+    STEAM_LIS: "Steam → LIS · плюс деньгами",
 }
-HELP = """/scan – найти сделки сейчас
-/report – проверка без денег: что стало с сигналами через 7 дней
+COMMANDS = {
+    "scan": "Найти сделки сейчас",
+    "deals": "Открытые сделки",
+    "stats": "Моя прибыль",
+    "report": "Проверить старые сигналы без денег",
+    "balance": "Баланс LIS-SKINS",
+    "help": "Все команды",
+}
+HELP = """<b>Команды</b>
+
+/scan – найти сделки сейчас
 /deals – открытые сделки
-/add lis_steam 12.50 Название – записать ручную покупку
-/add steam_lis 12.50 Название
-/sold 3 14.20 – сделка №3 продана, на руки получено 14.20
-/stats – прибыль
-/balance – баланс LIS-SKINS"""
+/stats – моя прибыль
+/report – что стало с сигналами через 7 дней
+/balance – баланс LIS-SKINS
+
+<b>Записать покупку</b>
+<code>/add steam_lis 3.26 название скина</code>
+
+<b>Закрыть сделку</b>
+<code>/sold 1 4.00</code>
+Номер сделки и сколько пришло на руки."""
+
+
+def money(value):
+    return f"{'+' if value >= 0 else '−'}${abs(value):.2f}"
+
+
+def percent(value):
+    return f"{'+' if value >= 0 else '−'}{abs(value):.1%}"
 
 
 @dataclass
@@ -55,10 +80,11 @@ class Bot:
         self.scanner, self.prices = scanner, prices
         self.api, self.chat_id = f"https://api.telegram.org/bot{token}/", str(chat_id)
 
-    def tg(self, method, **params):
+    def tg(self, method, files=None, **params):
         # Exceptions from requests contain the URL, and so the token: hide them.
         try:
-            r = requests.post(self.api + method, json=params, timeout=70)
+            body = {"data": params, "files": files} if files else {"json": params}
+            r = requests.post(self.api + method, timeout=70, **body)
             data = r.json()
         except (requests.RequestException, ValueError) as e:
             raise ConnectionError(f"Telegram: {type(e).__name__}") from None
@@ -67,10 +93,33 @@ class Bot:
         return data["result"]
 
     def send(self, text, buttons=None):
-        params = {"chat_id": self.chat_id, "text": text}
+        params = {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML"}
         if buttons:
             params["reply_markup"] = {"inline_keyboard": [buttons]}
         self.tg("sendMessage", **params)
+
+    def send_card(self, signal, buttons):
+        # Above this price the deal drops below MIN_ROI.
+        limit = signal.sell_net / (1 + self.cfg.min_roi)
+        where = "Steam" if signal.route == STEAM_LIS else "LIS"
+        caption = (f"Бери в {where} не дороже <b>${limit:.2f}</b>\n"
+                   f"<code>{escape(signal.name)}</code>")
+        self.tg("sendPhoto", files={"photo": ("deal.png", render(signal), "image/png")},
+                chat_id=self.chat_id, caption=caption, parse_mode="HTML",
+                reply_markup=json.dumps({"inline_keyboard": [buttons]}))
+
+    def setup(self):
+        """Command menu and profile texts; cosmetic, so failures are ignored."""
+        try:
+            self.tg("setMyCommands", commands=[
+                {"command": c, "description": t} for c, t in COMMANDS.items()])
+            self.tg("setMyShortDescription",
+                    short_description="Сделки со скинами CS2 между Steam и LIS-SKINS")
+            self.tg("setMyDescription", description=(
+                "Сравниваю цены скинов CS2 в Steam и на LIS-SKINS, считаю комиссии "
+                "и присылаю сделки, где по расчёту остаётся плюс."))
+        except ConnectionError as e:
+            print("setup:", e, flush=True)
 
     def send_signals(self, only_new, limit=5):
         signals = self.scanner(self.cfg)
@@ -79,17 +128,14 @@ class Bot:
             fresh = [s for s in signals if s.route == route
                      and not (only_new and self.journal.recently_sent(s))]
             for s in fresh[:limit]:
-                steam = {"text": "Steam", "url":
+                steam = {"text": "Открыть в Steam", "url":
                          "https://steamcommunity.com/market/listings/730/" + quote(s.name)}
                 signal_id = self.journal.add_signal(s)
                 buttons = [steam]
                 if route == LIS_STEAM and self.lis:
                     buttons.append({"text": f"Купить ≤ ${s.buy:.2f}",
                                     "callback_data": f"buy:{signal_id}"})
-                self.send(
-                    f"{TITLES[route]}\n{s.name}\nКупить: ${s.buy:.2f}\n"
-                    f"На руки после комиссии: ~${s.sell_net:.2f}\n"
-                    f"Плюс: ~${s.profit:.2f} ({s.roi:.1%})\nНа LIS: {s.count} шт.", buttons)
+                self.send_card(s, buttons)
                 sent += 1
         return sent
 
@@ -99,14 +145,14 @@ class Bot:
             return "Сигнал не найден."
         item = self.lis.cheapest(s.name)
         if not item or item["price"] > s.buy:
-            return f"{s.name}: по ${s.buy:.2f} уже нет."
+            return f"{escape(s.name)}: по ${s.buy:.2f} уже нет."
         price = item["price"]
         if price > self.cfg.max_price:
             return "Цена выше MAX_PRICE."
         if self.journal.spent_today() + price > self.cfg.daily_limit:
             return f"Дневной лимит ${self.cfg.daily_limit:.2f} исчерпан."
         if not self.cfg.live_buy:
-            return f"ТЕСТ: купил бы {s.name} за ${price:.2f}. Для реальных покупок LIVE_BUY=1."
+            return f"ТЕСТ: купил бы {escape(s.name)} за ${price:.2f}. Для реальных покупок LIVE_BUY=1."
 
         # Written down before paying, so a crash or double tap can't buy twice.
         custom_id = f"arb-{signal_id}"
@@ -117,12 +163,12 @@ class Bot:
             self.lis.buy(item["id"], price, custom_id)
         except LisError as e:
             self.journal.set_status(deal, "cancelled")
-            return f"LIS отказал: {e}"
+            return f"LIS отказал: {escape(str(e))}"
         except LisUnknown as e:
             return (f"Сделка №{deal}: ответ не получен ({e}). Повторно не покупаю, "
                     "проверь через /deals.")
         self.journal.set_status(deal, "open")
-        return (f"Сделка №{deal}: куплено {s.name} за ${price:.2f}. Прими обмен в Steam; "
+        return (f"Сделка №{deal}: куплено {escape(s.name)} за ${price:.2f}. Прими обмен в Steam; "
                 "продать можно после 7 дней защиты обмена.")
 
     def deals(self):
@@ -133,24 +179,30 @@ class Bot:
                 try:
                     purchase = self.lis.purchase(d["custom_id"])
                 except (LisError, LisUnknown):
-                    note = " [статус LIS недоступен]"
+                    note = "\n    статус LIS недоступен"
                 else:
                     if purchase is None:
-                        note = " [LIS не видит покупку, проверь в профиле]"
+                        note = "\n    LIS не видит покупку, проверь в профиле"
                     else:
                         skin = purchase["skins"][0]
                         returned = skin.get("return_reason")
                         self.journal.set_status(d["id"], "cancelled" if returned else "open")
-                        note = f" [{'возврат: ' + returned if returned else skin['status']}]"
-            lines.append(f"№{d['id']} {d['name']} – ${d['buy']:.2f}, {d['route']}{note}")
-        return "\n".join(lines) or "Открытых сделок нет."
+                        status = "возврат: " + returned if returned else skin["status"]
+                        note = f"\n    {escape(status)}"
+            where = "LIS" if d["route"] == LIS_STEAM else "Steam"
+            lines.append(f"<b>№{d['id']}  {escape(d['name'])}</b>\n"
+                         f"    куплено в {where} за ${d['buy']:.2f}{note}")
+        if not lines:
+            return "Открытых сделок нет."
+        return "<b>Открытые сделки</b>\n\n" + "\n\n".join(lines)
 
     def stats(self):
         rows = self.journal.stats()
         return "\n\n".join(
-            f"{TITLES[r['route']]}\nСделок: {r['n']}\nПотрачено: ${r['buy']:.2f}\n"
-            f"Получено: ${r['sell']:.2f}\nИтог: ${r['sell'] - r['buy']:+.2f} "
-            f"({r['sell'] / r['buy'] - 1:+.1%})" for r in rows) or "Закрытых сделок ещё нет."
+            f"<b>{TITLES[r['route']]}</b>\n\n"
+            f"<b>{money(r['sell'] - r['buy'])}</b>  ({percent(r['sell'] / r['buy'] - 1)})\n"
+            f"Сделок: {r['n']}\nПотрачено: ${r['buy']:.2f}\nПолучено: ${r['sell']:.2f}"
+            for r in rows) or "Закрытых сделок ещё нет."
 
     def report(self, days):
         """Paper trading: value past signals at today's prices."""
@@ -166,16 +218,17 @@ class Bot:
             priced = [(r["buy"], net) for r, net in values if net is not None]
             if not group:
                 continue
-            text = f"{title}\nСигналов старше {days} дн.: {len(group)}"
+            text = f"<b>{title}</b>\n\nСигналов старше {days} дн.: {len(group)}"
             if priced:
                 buy, net = (sum(x) for x in zip(*priced))
                 wins = sum(n > b for b, n in priced)
                 text += (f"\nВ плюсе сейчас: {wins} из {len(priced)}\n"
-                         f"Итог, если купить все: ${net - buy:+.2f} ({net / buy - 1:+.1%})")
+                         f"Итог, если купить все: <b>{money(net - buy)}</b> "
+                         f"({percent(net / buy - 1)})")
             if len(priced) < len(group):
                 text += f"\nБез цены сейчас: {len(group) - len(priced)}"
             parts.append(text)
-        return "\n\n".join(parts) + "\n\nЭто расчёт по ценам, не реальные продажи."
+        return "\n\n".join(parts) + "\n\n<i>Это расчёт по ценам, не реальные продажи.</i>"
 
     def command(self, text):
         cmd, _, rest = text.strip().partition(" ")
@@ -207,12 +260,13 @@ class Bot:
                 if not d:
                     return "Нет такой открытой сделки."
                 profit = d["sell_net"] - d["buy"]
-                return (f"Сделка №{d['id']} закрыта: {d['name']}\n"
-                        f"Итог: ${profit:+.2f} ({profit / d['buy']:+.1%})")
+                return (f"<b>Сделка №{d['id']} закрыта</b>\n{escape(d['name'])}\n\n"
+                        f"Куплено за ${d['buy']:.2f}, получено ${d['sell_net']:.2f}\n"
+                        f"Итог: <b>{money(profit)}</b> ({percent(profit / d['buy'])})")
         except ValueError:
             return "Не понял команду.\n\n" + HELP
         except (LisError, LisUnknown) as e:
-            return f"Ошибка LIS: {e}"
+            return f"Ошибка LIS: {escape(str(e))}"
         return HELP
 
     def handle(self, update):
@@ -231,13 +285,14 @@ class Bot:
             try:
                 reply = self.buy(int(query["data"].removeprefix("buy:")))
             except (LisError, LisUnknown) as e:
-                reply = f"Ошибка LIS: {e}"
+                reply = f"Ошибка LIS: {escape(str(e))}"
         else:
             reply = self.command(message.get("text", ""))
         if reply:
             self.send(reply)
 
     def run(self, interval):
+        self.setup()
         offset, next_scan = 0, 0
         while True:
             try:

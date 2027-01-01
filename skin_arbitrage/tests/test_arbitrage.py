@@ -1,9 +1,10 @@
 import unittest
 
 from skin_arbitrage.bot import Bot, Config
+from skin_arbitrage.card import GOLD, render
 from skin_arbitrage.journal import Journal
 from skin_arbitrage.lis import LisError, LisUnknown
-from skin_arbitrage.market import LIS_STEAM, STEAM_LIS, Signal, find_signals, steam_net
+from skin_arbitrage.market import LIS_STEAM, STEAM_LIS, Signal, find_signals, split_name, steam_net
 
 
 class FakeLis:
@@ -25,7 +26,7 @@ class FakeLis:
 class TestBot(Bot):
     __test__ = False
 
-    def tg(self, method, **params):
+    def tg(self, method, files=None, **params):
         self.calls = getattr(self, "calls", []) + [(method, params)]
 
 
@@ -98,13 +99,30 @@ class BuyTest(unittest.TestCase):
         self.assertEqual(bot.lis.bought, [])
 
 
+class DesignTest(unittest.TestCase):
+    def test_split_name(self):
+        self.assertEqual(split_name("★ Karambit | Doppler (Factory New)"),
+                         ("Karambit", "Doppler", "Factory New"))
+        self.assertEqual(split_name("Kilowatt Case"), ("", "Kilowatt Case", ""))
+
+    def test_card_renders_without_picture_and_with_long_name(self):
+        for name in ("Kilowatt Case", "StatTrak™ Dual Berettas | " + "Long " * 30 + "(Well-Worn)"):
+            png = render(Signal(STEAM_LIS, name, 1234.56, 1500, 30), (None, GOLD))
+            self.assertTrue(png.startswith(b"\x89PNG"))
+
+    def test_names_are_escaped(self):
+        bot = make(None)
+        bot.command("/add steam_lis 1 <b>&")
+        self.assertIn("&lt;b&gt;&amp;", bot.command("/deals"))
+
+
 class ChatTest(unittest.TestCase):
     def test_journal_and_stats(self):
         bot = make(None)
         bot.command("/add steam_lis 10 AK-47 | Redline (Field-Tested)")
-        self.assertIn("+2.50 (+25.0%)", bot.command("/sold 1 12.5"))
+        self.assertIn("<b>+$2.50</b> (+25.0%)", bot.command("/sold 1 12.5"))
         self.assertIn("Нет такой", bot.command("/sold 1 12.5"))
-        self.assertIn("+2.50", bot.command("/stats"))
+        self.assertIn("+$2.50", bot.command("/stats"))
         for bad in ("/add x 1 y", "/sold", "/add steam_lis nan y"):
             self.assertIn("Не понял", bot.command(bad))
 
@@ -117,7 +135,7 @@ class ChatTest(unittest.TestCase):
                          STEAM_LIS)
         bot.prices = lambda: ([{"name": n, "price": 10} for n in "AB"], {})
         text = bot.command("/report")
-        for part in ("дн.: 3", "1 из 2", "$+1.00", "Без цены сейчас: 1"):
+        for part in ("дн.: 3", "1 из 2", "+$1.00", "Без цены сейчас: 1"):
             self.assertIn(part, text)
         self.assertIn("Не понял", bot.command("/report x"))
 
