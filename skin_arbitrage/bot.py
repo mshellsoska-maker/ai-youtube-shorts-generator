@@ -11,7 +11,7 @@ from urllib.parse import quote
 import requests
 from dotenv import load_dotenv
 
-from .card import render
+from .card import render, render_circle
 from .journal import Journal
 from .lis import LisClient, LisError, LisUnknown
 from .market import (LIS_STEAM, PLACES, STEAM_LIS, PriceCache, current_net, find_signals,
@@ -56,7 +56,7 @@ HELP = """<b>Всё управление – кнопками внизу</b>
 
 🟡 <b>Steam → LIS</b> – купить в Steam, продать на LIS за деньги
 🔵 <b>LIS → Steam</b> – купить на LIS, продать в Steam на баланс
-🔄 <b>Полный круг</b> – 10 готовых вариантов туда и обратно
+🔄 <b>Полный круг</b> – готовые варианты туда и обратно в плюс
 📂 <b>Мои сделки</b> – что куплено, там же кнопка «Продал»
 📊 <b>Прибыль</b> – сколько заработано
 🧪 <b>Проверка</b> – были бы старые сигналы в плюсе
@@ -153,10 +153,11 @@ class Bot:
         self.tg("sendMessage", **params)
 
     def caption(self, s):
-        # Above this price the deal (or the whole circle) drops below MIN_ROI.
+        # Above this price the deal drops below MIN_ROI, or the circle stops paying.
         other = self.average(LIS_STEAM if s.route == STEAM_LIS else STEAM_LIS)
         repaid = other if s.route == STEAM_LIS else 1
-        limit = s.sell_net * repaid / (1 + self.cfg.min_roi)
+        floor = 0 if repaid > 1 else self.cfg.min_roi
+        limit = s.sell_net * repaid / (1 + floor)
         circle = ("" if other == 1 else "🔄 Весь круг с обратной сделкой:  "
                   f"<b>{percent((1 + s.roi) * other - 1)}</b>\n")
         buy_at, sell_at = PLACES[s.route]
@@ -174,8 +175,11 @@ class Bot:
         return "\n\n".join(parts)
 
     def send_card(self, signal, buttons):
-        self.tg("sendPhoto", files={"photo": ("deal.png", render(signal), "image/png")},
-                chat_id=self.chat_id, caption=self.caption(signal), parse_mode="HTML",
+        self.send_photo(render(signal), self.caption(signal), buttons)
+
+    def send_photo(self, png, caption, buttons):
+        self.tg("sendPhoto", files={"photo": ("deal.png", png, "image/png")},
+                chat_id=self.chat_id, caption=caption, parse_mode="HTML",
                 reply_markup=json.dumps({"inline_keyboard": buttons}))
 
     def setup(self):
@@ -215,44 +219,57 @@ class Bot:
         best = self.find(routes=route, **floor)[:AVERAGE_OF]
         return sum(1 + s.roi for s in best) / len(best) if best else 1
 
-    def worth(self, signals):
+    def worth(self, signals, floor=0):
         """A loss on the way out is fine as long as the whole circle pays."""
         gain = self.average(LIS_STEAM)
         return [s for s in signals if s.roi >= self.cfg.min_roi or (
-            s.route == STEAM_LIS and (1 + s.roi) * gain - 1 >= self.cfg.min_roi)]
+            s.route == STEAM_LIS and (1 + s.roi) * gain - 1 > floor)]
 
     def pairs(self):
-        """Complete circles, best first: (way out, way back, total ROI)."""
+        """Circles that end in profit, best first: (way out, way back, total ROI)."""
         out = self.find(routes=STEAM_LIS, min_roi=-0.9)[:PAGE]
         back = self.find(routes=LIS_STEAM)[:PAGE]
-        return [(a, b, (1 + a.roi) * (1 + b.roi) - 1) for a, b in zip(out, back)]
+        pairs = [(a, b, (1 + a.roi) * (1 + b.roi) - 1) for a in out for b in back]
+        return sorted((p for p in pairs if p[2] > 0), key=lambda p: p[2], reverse=True)[:PAGE]
+
+    def send_circle(self, a, b, total):
+        text = (
+            f"<b>🔄 Круг в плюс: {percent(total)}</b>\n\n"
+            f"<b>Шаг 1. Steam → LIS</b>\n{link(steam_url(a.name), a.name)}\n"
+            f"🛒 Купить в Steam:  <b>${a.buy:.2f}</b>\n"
+            f"💵 На руки с LIS:  <b>${a.sell_net:.2f}</b>  ({percent(a.roi)})\n\n"
+            f"<b>Шаг 2. LIS → Steam</b>\n{link(b.url, b.name)}\n"
+            f"🛒 Купить на LIS:  <b>${b.buy:.2f}</b>\n"
+            f"💵 На руки со Steam:  <b>${b.sell_net:.2f}</b>  ({percent(b.roi)})\n\n"
+            f"🔥 Продаж за месяц:  {a.sales} и {b.sales}\n\n"
+            f"<blockquote>Если цена выросла, круг выйдет в ноль при покупке\n"
+            f"шага 1 за <b>${a.buy * (1 + total):.2f}</b> или шага 2 за "
+            f"<b>${b.buy * (1 + total):.2f}</b></blockquote>")
+        first, second = self.journal.add_signal(a), self.journal.add_signal(b)
+        rows = [[{"text": "Шаг 1: Steam", "url": steam_url(a.name)}]
+                + ([{"text": "Шаг 2: LIS", "url": b.url}] if b.url else []),
+                [{"text": "✅ Купил шаг 1", "callback_data": f"took:{first}"},
+                 {"text": "✅ Купил шаг 2", "callback_data": f"took:{second}"}]]
+        self.send_photo(render_circle(a, b, total), text, rows)
 
     def circle(self):
+        """Sends a card for every paying circle and returns the summary."""
+        self.tg("sendChatAction", chat_id=self.chat_id, action="upload_photo")
         pairs = self.pairs()
-        if not pairs:
-            return "Сейчас не из чего собрать круг."
-        wins = sum(total > 0 for _, _, total in pairs)
-        blocks = [f"<b>🔄 Полный круг · вариантов: {len(pairs)}</b>\nВ плюсе: <b>{wins}</b>"]
-        for n, (a, b, total) in enumerate(pairs, 1):
-            blocks.append(
-                f"{'🟢' if total > 0 else '🔴'} <b>{n}. Итог {percent(total)}</b>  "
-                f"($100 → ${100 * (1 + total):.2f})\n"
-                f"1) {link(steam_url(a.name), a.name)}\n"
-                f"Купить в Steam ${a.buy:.2f} → с LIS ${a.sell_net:.2f}  ({percent(a.roi)})\n"
-                f"2) {link(b.url, b.name)}\n"
-                f"Купить на LIS ${b.buy:.2f} → со Steam ${b.sell_net:.2f}  ({percent(b.roi)})")
+        for pair in pairs:
+            self.send_circle(*pair)
+        text = (f"<b>Кругов в плюс: {len(pairs)}</b>" if pairs else
+                "<b>Кругов в плюс сейчас нет.</b>\nНапишу сам, когда появятся.")
         # The fee at which the average circle ends at zero.
         average = self.average(STEAM_LIS) * self.average(LIS_STEAM)
         limit = 1 - (1 - self.cfg.lis_sell_fee) / average
-        fee = f"{self.cfg.lis_sell_fee:.0%}" + ("" if self.fee_known else " (предположение)")
-        blocks.append(
-            f"Среднее по {AVERAGE_OF} лучшим: <b>{percent(average - 1)}</b>\n"
-            f"Комиссия LIS в расчёте: {fee}\n"
-            + (f"Средний круг в плюсе, пока она ниже <b>{limit:.0%}</b>" if limit > 0
-               else "Средний круг в минусе даже без комиссии"))
-        return "\n\n".join(blocks), [
-            [{"text": "🟡 Карточки: шаг 1", "callback_data": f"more:0:{STEAM_LIS}"},
-             {"text": "🔵 Карточки: шаг 2", "callback_data": f"more:0:{LIS_STEAM}"}]]
+        text += (f"\n\nКомиссия LIS в расчёте: {self.cfg.lis_sell_fee:.0%}"
+                 + ("" if self.fee_known else " (предположение, укажи свою в «Настройках»)"))
+        if limit > 0:
+            text += f"\nСредний круг в плюсе, пока она ниже <b>{limit:.0%}</b>"
+        if self.prices().steam_age > STALE_HOURS:
+            text += "\n\n⚠️ Цены Steam устарели. Обязательно сверяй."
+        return text
 
     def notify_circle(self):
         """Tells about a paying circle by itself, at most twice a day."""
@@ -261,14 +278,14 @@ class Bot:
         if (time.time() - last < 12 * 3600 or not pairs or pairs[0][2] < self.cfg.min_roi
                 or self.prices().steam_age > STALE_HOURS):
             return
-        self.send(*self.circle())
+        self.send(self.circle())
         self.journal.set_setting("circle_sent_at", time.time())
 
     def notify(self):
         """Periodic scan of cfg.routes: only deals not shown in the last day."""
         if not self.cfg.routes:
             return
-        found = self.worth(self.find(min_roi=-0.5))
+        found = self.worth(self.find(min_roi=-0.5), self.cfg.min_roi)
         if self.prices().steam_age > STALE_HOURS:
             return
         for s in [s for s in found if not self.journal.recently_sent(s)][:PAGE]:
@@ -278,11 +295,11 @@ class Bot:
         self.tg("sendChatAction", chat_id=self.chat_id, action="upload_photo")
         # This leg usually loses a little and the way back repays it.
         floor = {"min_roi": -0.5} if route == STEAM_LIS else {}
-        found = self.find(routes=route, **floor)
+        found = self.worth(self.find(routes=route, **floor))
         page = found[offset:offset + PAGE]
         if not page:
             return f"<b>{TITLES[route]}</b>\n\n" + (
-                "Больше сделок нет." if offset else "Подходящих сделок сейчас нет.")
+                "Больше сделок нет." if offset else "Сделок в плюс сейчас нет.")
         for s in page:
             self.send_signal(s)
         end = offset + len(page)
@@ -290,10 +307,8 @@ class Bot:
         if route == LIS_STEAM:
             text += "\nДеньги от продажи останутся на балансе Steam, вывести их нельзя."
         else:
-            wins = len(self.worth(found))
-            text += (f"\nОкупаются за полный круг: <b>{wins}</b>." if wins else
-                     "\n<b>За круг сейчас ничего не окупается.</b> Это варианты с наименьшей "
-                     "потерей.")
+            text += ("\nВсе окупаются за полный круг: небольшой минус здесь перекрывает "
+                     "обратная сделка.")
             if not self.fee_known:
                 text += "\n\n⚠️ Комиссия LIS – предположение. Укажи её в «Настройках»."
         age = self.prices().steam_age
@@ -506,10 +521,9 @@ class Bot:
             if low <= 0:
                 raise ValueError
             self.save("lis_sell_fee", round(1 - low / high, 4))
-            reply = f"Записал: комиссия LIS <b>{self.cfg.lis_sell_fee:.0%}</b>.\n\n"
-            circle = self.circle()
-            reply = ((reply + circle[0], circle[1]) if isinstance(circle, tuple)
-                     else reply + circle)
+            self.waiting = None
+            self.send(f"Записал: комиссия LIS <b>{self.cfg.lis_sell_fee:.0%}</b>. Считаю круги…")
+            return self.circle()
         elif action in ("max", "roi"):
             number, = numbers(text)
             if not 0 < number <= (10000 if action == "max" else 50):

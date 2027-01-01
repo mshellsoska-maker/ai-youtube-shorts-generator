@@ -5,7 +5,7 @@ import unittest
 import requests
 
 from skin_arbitrage.bot import Bot, Config
-from skin_arbitrage.card import GOLD, render
+from skin_arbitrage.card import GOLD, render, render_circle
 from skin_arbitrage.journal import Journal
 from skin_arbitrage.lis import LisError, LisUnknown
 from skin_arbitrage.market import LIS_STEAM, STEAM_LIS, Prices, Signal, find_signals, split_name, steam_net
@@ -132,6 +132,8 @@ class DesignTest(unittest.TestCase):
         for name in ("Kilowatt Case", "StatTrak™ Dual Berettas | " + "Long " * 30 + "(Well-Worn)"):
             png = render(Signal(STEAM_LIS, name, 1234.56, 1500, 30), (None, GOLD))
             self.assertTrue(png.startswith(b"\x89PNG"))
+            s = Signal(STEAM_LIS, name, 1234.56, 1000, 30)
+            self.assertTrue(render_circle(s, s, 0.1, [(None, GOLD)] * 2).startswith(b"\x89PNG"))
 
     def test_caption_shows_price_limit(self):
         text = make(None).caption(Signal(STEAM_LIS, "MP7 | Gunsmoke (Well-Worn)", 1.63, 2.25, 74))
@@ -235,7 +237,7 @@ class ChatTest(unittest.TestCase):
         self.assertIn("1–10 из 12", text)
         text, rows = bot.press(rows[0][0]["callback_data"])
         self.assertEqual((len(cards), rows), (12, []))
-        self.assertIn("за полный круг: <b>12</b>", bot.command("🟡 Steam → LIS")[0])
+        self.assertIn("из 12", bot.command("🟡 Steam → LIS")[0])
         self.assertEqual(cards[12][0], "out00")
         self.assertEqual(cards[12][1][0][0]["text"], "Открыть в Steam")
         cards.clear()
@@ -253,7 +255,7 @@ class ChatTest(unittest.TestCase):
         bot.send_card = lambda s, rows: None
         bot.search(STEAM_LIS)
         bot.press("hide:2")
-        self.assertIn("нет", bot.search(STEAM_LIS))
+        self.assertIn("в плюс сейчас нет", bot.search(STEAM_LIS))
         bot.press("set:unhide")
         self.assertIn("1–1 из 1", bot.search(STEAM_LIS)[0])
 
@@ -261,33 +263,36 @@ class ChatTest(unittest.TestCase):
         bot = make(None, lis_sell_fee=0.1, routes="steam_lis,lis_steam")
         # Out: 10 -> 9 (-10%). Back: 10 -> 12 (+20%). Circle: +8%.
         bot.prices = lambda: prices({"Out": 10, "Back": 10}, {"Out": 10, "Back": 13.8})
+        circles = []
+        bot.send_circle = lambda a, b, total: circles.append((a.name, b.name, round(total, 4)))
+        text = bot.circle()
+        self.assertEqual(circles, [("Out", "Back", 0.08)])  # Back -> Back would lose
         # "Back" is a poor way out too (-34.8%), so the average way out is -22.4%.
-        text, _ = bot.circle()
-        for part in ("Итог +8.0%", "$100 → $108.00", "−10.0%", "+20.0%", "<b>−6.9%</b>",
-                     "ниже <b>3%</b>"):
-            self.assertIn(part, text)
+        self.assertIn("ниже <b>3%</b>", text)
         sent = []
         bot.send_card = lambda s, rows: sent.append((s.name, bot.caption(s)))
         bot.notify()
         self.assertEqual({n for n, _ in sent}, {"Out", "Back"})
-        self.assertIn("До <b>$10.29</b>", dict(sent)["Out"])
+        self.assertIn("До <b>$10.80</b>", dict(sent)["Out"])
         bot.cfg.lis_sell_fee = 0.2  # the circle no longer pays
         bot.journal._run("DELETE FROM signals")
         sent.clear()
         bot.notify()
         self.assertEqual([n for n, _ in sent], ["Back"])
+        circles.clear()
+        self.assertIn("Кругов в плюс сейчас нет", bot.circle())
         bot.notify_circle()
-        self.assertFalse(hasattr(bot, "calls"))
+        self.assertEqual(circles, [])
         bot.cfg.lis_sell_fee = 0.1
         bot.notify_circle(), bot.notify_circle()
-        self.assertEqual(len(bot.calls), 1)
+        self.assertEqual(len(circles), 1)
         TestBot(Config(), bot.journal, None, "t", 1)  # the timestamp is not a setting
 
     def test_settings_from_chat_are_kept(self):
         bot = make(None)
         bot.press("set:fee")
         self.assertIn("две цены", bot.command("3.20"))
-        self.assertIn("LIS <b>20%</b>", bot.command("3.20 4"))
+        self.assertIn("расчёте: 20%", bot.command("3.20 4"))
         bot.press("set:max"), bot.command("12,5")
         bot.press("set:roi"), bot.command("8%")
         bot.press("set:lis_steam"), bot.press("set:steam_lis")
