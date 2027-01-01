@@ -1,22 +1,38 @@
+import json
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 
 import requests
 
 from skin_arbitrage.bot import Bot, Config
-from skin_arbitrage.card import GOLD, render, render_circle
+from skin_arbitrage import bot as bot_module, card
+from skin_arbitrage.card import GOLD, render, render_plan, render_sold, render_total
 from skin_arbitrage.journal import Journal
-from skin_arbitrage.lis import LisError, LisUnknown
-from skin_arbitrage.market import LIS_STEAM, STEAM_LIS, Prices, Signal, find_signals, split_name, steam_net
+from skin_arbitrage.marketplace import MarketClient, MarketError, MarketUnknown
+from skin_arbitrage.market import (MARKET_STEAM, STEAM_MARKET, Lot, Plan, Prices, Signal,
+                                   find_signals, parse_sales, pick, split_name, steam_net)
 
 
-class FakeLis:
-    def __init__(self, price=10, error=None):
+def setUpModule():
+    """No pictures from the network, and drawing is tested separately."""
+    patches = [mock.patch.object(card, "skin_art", lambda name: (None, GOLD))] + [
+        mock.patch.object(bot_module, name, lambda *a, **k: b"jpg")
+        for name in ("render", "render_plan", "render_sold", "render_total")]
+    for p in patches:
+        p.start()
+        unittest.addModuleCleanup(p.stop)
+
+
+class FakeMarket:
+    def __init__(self, price=10, error=None, assets=(), items=(), health=None):
         self.price, self.error, self.bought, self.info = price, error, [], None
+        self.assets, self.items, self.status = list(assets), list(items), health or {}
+        self.sold, self.repriced, self.refreshed = [], [], 0
 
     def cheapest(self, name):
-        return {"id": 7, "name": name, "price": self.price}
+        return self.price
 
     def buy(self, *args):
         self.bought.append(args)
@@ -26,6 +42,27 @@ class FakeLis:
     def purchase(self, custom_id):
         return self.info
 
+    def inventory(self, name):
+        return list(self.assets)
+
+    def update_inventory(self):
+        self.refreshed += 1
+
+    def sell(self, asset, price):
+        if self.error:
+            raise self.error
+        self.assets.remove(asset)
+        self.sold.append((asset, price))
+
+    def set_price(self, *args):
+        self.repriced.append(args)
+
+    def listed(self):
+        return self.items
+
+    def health(self):
+        return self.status
+
 
 class TestBot(Bot):
     __test__ = False
@@ -33,20 +70,26 @@ class TestBot(Bot):
     def tg(self, method, files=None, **params):
         self.calls = getattr(self, "calls", []) + [(method, params)]
 
+    def said(self):
+        """Texts and captions sent so far; forgets them."""
+        texts = [p.get("text") or p["caption"] for m, p in getattr(self, "calls", [])
+                 if m in ("sendMessage", "sendPhoto") and (p.get("text") or p.get("caption"))]
+        self.calls = []
+        return texts
+
 
 def make(lis, **cfg):
     bot = TestBot(Config(**cfg), Journal(":memory:"), lis, "t", 1,
                   prices=lambda: prices({}, {}))
-    bot.journal.add_signal(Signal(LIS_STEAM, "AK", 10, 12, 50))
+    bot.journal.add_signal(Signal(MARKET_STEAM, "AK", 10, 12, 50))
     return bot
 
 
-def prices(lis, steam, sales=None):
+def prices(market, steam, sales=None):
     return Prices(
-        {n: {"name": n, "price": p, "unlocked_price": p, "count": 50,
-             "url": "https://lis-skins.com/x"} for n, p in lis.items()},
+        {n: (p, 50) for n, p in market.items()},
         {n: dict.fromkeys(("last_24h", "last_7d", "last_30d"), p) for n, p in steam.items()},
-        sales or {n: (p, 100) for n, p in lis.items()})
+        sales or {n: (p, 100) for n, p in market.items()})
 
 
 class MarketTest(unittest.TestCase):
@@ -58,16 +101,16 @@ class MarketTest(unittest.TestCase):
 
     def test_both_routes(self):
         p = prices({n: 10 for n in "ABC"}, {"A": 13.8, "B": 8, "C": 10})
-        cfg = Config(lis_sell_fee=0.10, routes="steam_lis,lis_steam")
+        cfg = Config(market_fee=0.10, routes="steam_market,market_steam")
         found = {(s.route, s.name): s for s in find_signals(p, cfg)}
-        self.assertEqual(set(found), {(LIS_STEAM, "A"), (STEAM_LIS, "B")})
-        self.assertAlmostEqual(found[LIS_STEAM, "A"].profit, 2)
-        self.assertAlmostEqual(found[STEAM_LIS, "B"].profit, 1)
+        self.assertEqual(set(found), {(MARKET_STEAM, "A"), (STEAM_MARKET, "B")})
+        self.assertAlmostEqual(found[MARKET_STEAM, "A"].profit, 2)
+        self.assertAlmostEqual(found[STEAM_MARKET, "B"].profit, 1)
 
     def test_fantasy_asking_price_is_capped_by_real_sales(self):
         p = prices({"A": 10}, {"A": 8}, {"A": (7, 100)})
         self.assertEqual(find_signals(p, Config()), [])
-        self.assertEqual(find_signals(p, Config(min_roi=-0.5))[0].sell_net, 5.6)
+        self.assertEqual(find_signals(p, Config(min_roi=-0.5))[0].sell_net, 6.65)
 
     def test_rarely_sold_skipped(self):
         p = prices({"A": 10}, {"A": 7}, {"A": (10, 3)})
@@ -80,44 +123,47 @@ class MarketTest(unittest.TestCase):
         p.steam["A"]["last_30d"] = 5
         self.assertEqual(find_signals(p, Config()), [])
 
-    def test_locked_skins_are_not_offered_for_buying(self):
-        cfg, p = Config(routes=LIS_STEAM), prices({"A": 10}, {"A": 13.8})
-        p.lis["A"]["unlocked_price"] = 11
-        self.assertEqual(find_signals(p, cfg)[0].buy, 11)
-        p.lis["A"]["unlocked_price"] = None
-        self.assertEqual(find_signals(p, cfg), [])
+    def test_sales_file_is_read_in_pieces(self):
+        data = json.dumps({"items": {
+            "1": {"price": "5", "avg_price": "2.0", "popularity_7d": 1, "market_hash_name": "A \"x\" ™"},
+            "2": {"price": "5", "avg_price": "4.0", "popularity_7d": 3, "market_hash_name": "A \"x\" ™"},
+            "3": {"price": "5", "avg_price": None, "popularity_7d": None, "market_hash_name": "B"},
+        }}, separators=(",", ":")).encode()
+        for size in (1, 7, 1000):
+            pieces = [data[i:i + size] for i in range(0, len(data), size)]
+            self.assertEqual(parse_sales(pieces), {'A "x" ™': (3.5, 4)})
 
 
 class BuyTest(unittest.TestCase):
     def test_dry_run_by_default(self):
-        bot = make(FakeLis())
+        bot = make(FakeMarket())
         self.assertIn("ТЕСТ", bot.buy(1))
-        self.assertEqual(bot.lis.bought, [])
+        self.assertEqual(bot.market.bought, [])
 
     def test_double_tap_buys_once(self):
-        bot = make(FakeLis(), live_buy=True)
+        bot = make(FakeMarket(), live_buy=True)
         bot.buy(1), bot.buy(1)
-        self.assertEqual(bot.lis.bought, [(7, 10, "arb-1")])
+        self.assertEqual(bot.market.bought, [("AK", 10, "arb-1")])
 
     def test_unknown_result_is_not_retried_and_counts_to_limit(self):
-        bot = make(FakeLis(error=LisUnknown("Timeout")), live_buy=True)
+        bot = make(FakeMarket(error=MarketUnknown("Timeout")), live_buy=True)
         bot.buy(1), bot.buy(1)
-        self.assertEqual(len(bot.lis.bought), 1)
+        self.assertEqual(len(bot.market.bought), 1)
         self.assertEqual(bot.journal.spent_today(), 10)
-        bot.lis.info = {"skins": [{"status": "wait_accept", "return_reason": None}]}
+        bot.market.info = {"stage": "1"}
         bot.deals()
         self.assertEqual(bot.journal.active()[0]["status"], "open")
 
     def test_rejected_frees_limit(self):
-        bot = make(FakeLis(error=LisError("no")), live_buy=True)
+        bot = make(FakeMarket(error=MarketError("no")), live_buy=True)
         bot.buy(1)
         self.assertEqual(bot.journal.spent_today(), 0)
 
     def test_limits(self):
-        self.assertIn("уже нет", make(FakeLis(price=10.01), live_buy=True).buy(1))
-        bot = make(FakeLis(), live_buy=True, daily_limit=9)
+        self.assertIn("уже нет", make(FakeMarket(price=10.01), live_buy=True).buy(1))
+        bot = make(FakeMarket(), live_buy=True, daily_limit=9)
         self.assertIn("лимит", bot.buy(1))
-        self.assertEqual(bot.lis.bought, [])
+        self.assertEqual(bot.market.bought, [])
 
 
 class DesignTest(unittest.TestCase):
@@ -128,43 +174,65 @@ class DesignTest(unittest.TestCase):
                          ("Sticker", "Cloud9 (Glitter) | Rio 2022", ""))
         self.assertEqual(split_name("Kilowatt Case"), ("", "Kilowatt Case", ""))
 
-    def test_card_renders_without_picture_and_with_long_name(self):
-        for name in ("Kilowatt Case", "StatTrak™ Dual Berettas | " + "Long " * 30 + "(Well-Worn)"):
-            png = render(Signal(STEAM_LIS, name, 1234.56, 1500, 30), (None, GOLD))
-            self.assertTrue(png.startswith(b"\x89PNG"))
-            s = Signal(STEAM_LIS, name, 1234.56, 1000, 30)
-            self.assertTrue(render_circle(s, s, 0.1, [(None, GOLD)] * 2).startswith(b"\x89PNG"))
+    def test_cards_render_without_picture_and_with_long_name(self):
+        for name in ("Kilowatt Case", "StatTrak™ Dual Berettas | " + "Long " * 30 + "(Well-Worn)",
+                     "M4A4 | 龍王 (Dragon King) (Field-Tested)"):
+            s = Signal(STEAM_MARKET, name, 1234.56, 1000, 30, 9)
+            plan = Plan(2000, 0, (Lot(s, 1),), (Lot(s, 1), Lot(s, 2)))
+            for image in (render(s, 0.1), render(s), render_plan(plan, "План"),
+                        render_sold(name, 10, 9.5, 8),
+                        render_total("Итог", "$1.00", "x", [("a", "$1", GOLD)], [name])):
+                self.assertTrue(image.startswith(b"\xff\xd8"))
+        self.assertEqual(card.title_of(name), ("Dragon King", "M4A4  ·  Field-Tested"))
 
-    def test_caption_shows_price_limit(self):
-        text = make(None).caption(Signal(STEAM_LIS, "MP7 | Gunsmoke (Well-Worn)", 1.63, 2.25, 74))
-        self.assertIn("До <b>$2.14</b>", text)
+    def test_plural(self):
+        self.assertEqual([card.plural(n, "круг", "круга", "кругов") for n in (1, 2, 5, 11, 21)],
+                         ["1 круг", "2 круга", "5 кругов", "11 кругов", "21 круг"])
+
+    def test_caption_shows_price_limit_and_quantity(self):
+        bot = make(None)
+        text = bot.caption(Signal(STEAM_MARKET, "MP7 | Gunsmoke (Well-Worn)", 1.63, 2.25, 74, 30))
+        self.assertIn("до <b>$2.14</b>", text)
+        self.assertIn("до <b>6 шт.", text)
+        text = bot.caption(Signal(MARKET_STEAM, "A", 1, 2, 74, 30))
+        self.assertIn("денег на этой стороне пока нет", text)
+
+    def test_long_caption_becomes_a_message(self):
+        bot = make(None)
+        bot.send_photo(b"jpg", "<b>" + "x" * 1100 + "</b>", [[{"text": "a", "url": "b"}]])
+        self.assertEqual([m for m, _ in bot.calls], ["sendPhoto", "sendMessage"])
+        self.assertIn("inline_keyboard", bot.calls[1][1]["reply_markup"])
+
+    def test_start_fits_into_a_caption(self):
+        self.assertLess(len(bot_module.HELP), 1024)
+        self.assertTrue(bot_module.COVER.exists())
 
     def test_names_are_escaped(self):
         bot = make(None)
-        bot.command("/add steam_lis 1 <b>&")
+        bot.command("/add steam_market 1 <b>&")
         self.assertIn("&lt;b&gt;&amp;", bot.command("/deals")[0])
 
 
 class ChatTest(unittest.TestCase):
     def test_journal_and_stats(self):
         bot = make(None)
-        bot.command("/add steam_lis 10 AK-47 | Redline (Field-Tested)")
+        bot.command("/add steam_market 10 AK-47 | Redline (Field-Tested)")
         self.assertIn("<b>+$2.50</b> (+25.0%)", bot.command("/sold 1 12.5"))
         self.assertIn("Нет такой", bot.command("/sold 1 12.5"))
-        self.assertIn("+$2.50", bot.command("/stats"))
-        for bad in ("/add x 1 y", "/sold", "/add steam_lis nan y"):
+        self.assertIn("только закрытые", bot.command("/stats")[0])
+        for bad in ("/add x 1 y", "/sold", "/add steam_market nan y"):
             self.assertIn("Не понял", bot.command(bad))
 
     def test_paper_report(self):
         bot = make(None)
         for name, buy in (("A", 5), ("A", 1), ("B", 10), ("Gone", 3)):
-            bot.journal.add_signal(Signal(STEAM_LIS, name, buy, 0, 50))
+            bot.journal.add_signal(Signal(STEAM_MARKET, name, buy, 0, 50))
         self.assertIn("пока нет", bot.command("/report 7"))
         bot.journal._run("UPDATE signals SET created = datetime('now', '-8 days') WHERE route=?",
-                         STEAM_LIS)
+                         STEAM_MARKET)
         bot.prices = lambda: prices({"A": 10, "B": 10}, {})
         text = bot.press("report:7")
-        for part in ("дн.: 3", "1 из 2", "+$1.00", "Без цены сейчас: 1"):
+        for part in ("дн.: 3", "1 из 2", "+$4.00", "Без цены сейчас: 1"):
             self.assertIn(part, text)
         self.assertIn("Не понял", bot.command("/report x"))
 
@@ -184,8 +252,8 @@ class ChatTest(unittest.TestCase):
         self.assertIn("Осталось продать: <b>1 шт.", text)
         bot.press("sold:1")
         self.assertIn("−$0.50", bot.command("9"))
-        self.assertIn("+$1.00", bot.command("/stats"))
-        self.assertIn("Продано: 2 шт.", bot.command("/stats"))
+        row, = bot.journal.stats()
+        self.assertEqual((row["n"], row["buy"], row["sell"]), (2, 19, 20))
         self.assertEqual(bot.command("/deals")[1], [])
 
     def test_same_price_button_records_once(self):
@@ -215,13 +283,14 @@ class ChatTest(unittest.TestCase):
                        "VALUES ('steam_lis', 'A', 2, 'open')")
             db.commit()
             db.close()
-            self.assertEqual(Journal(path).active()[0]["qty"], 1)
+            deal = Journal(path).active()[0]
+            self.assertEqual((deal["qty"], deal["route"]), (1, STEAM_MARKET))
 
     def test_panel_button_cancels_question(self):
         bot = make(None)
         bot.press("took:1")
-        self.assertIn("Закрытых", bot.command("📊 Прибыль"))
-        self.assertIn("кнопками", bot.command("5"))
+        self.assertIn("Закрытых", bot.command("📊 Прибыль")[0])
+        self.assertIn("Как пользоваться", bot.command("5"))
         self.assertEqual(bot.journal.active(), [])
 
     def test_search_each_way_with_paging(self):
@@ -231,91 +300,95 @@ class ChatTest(unittest.TestCase):
             {**{f"out{i:02}": 7 for i in range(12)}, **{f"in{i:02}": 15 for i in range(12)}})
         bot.send_card = lambda s, rows: cards.append((s.name, rows))
         cards = []
-        text, rows = bot.command("🔵 LIS → Steam")
+        text, rows = bot.command("🔵 Market → Steam")
         self.assertEqual([c[0] for c in cards], [f"in{i:02}" for i in range(10)])
-        self.assertEqual(cards[0][1][0][0]["text"], "Открыть на LIS")
+        self.assertEqual(cards[0][1][0][0]["text"], "Market.CSGO")
         self.assertIn("1–10 из 12", text)
         text, rows = bot.press(rows[0][0]["callback_data"])
         self.assertEqual((len(cards), rows), (12, []))
-        self.assertIn("из 12", bot.command("🟡 Steam → LIS")[0])
+        self.assertIn("из 12", bot.command("🟡 Steam → LIS")[0])  # a button of the old version
         self.assertEqual(cards[12][0], "out00")
-        self.assertEqual(cards[12][1][0][0]["text"], "Открыть в Steam")
+        self.assertEqual(cards[12][1][0][0]["text"], "Steam")
         cards.clear()
-        bot.notify()  # ten were shown already, LIS -> Steam is not in routes
+        bot.notify()  # ten were shown already, Market -> Steam is not in routes
         self.assertEqual([c[0] for c in cards], ["out10", "out11"])
 
-    def test_panel_is_sent_with_text(self):
+    def test_panel_is_sent_with_text_and_every_button_works(self):
         bot = make(None)
         bot.send("hi")
-        self.assertIn("🔵 LIS → Steam", bot.calls[0][1]["reply_markup"]["keyboard"][0])
+        keys = [k for row in bot.calls[0][1]["reply_markup"]["keyboard"] for k in row]
+        self.assertEqual(keys, list(bot_module.PANEL))
+        for key in keys:
+            reply = bot.command(key)
+            self.assertNotIn("Не понял", reply if isinstance(reply, str) else reply[0], key)
+            self.assertNotEqual(reply, bot_module.HELP, key)
 
     def test_hidden_skin_disappears_until_restored(self):
         bot = make(None)
         bot.prices = lambda: prices({"A": 10}, {"A": 7})
         bot.send_card = lambda s, rows: None
-        bot.search(STEAM_LIS)
+        bot.search(STEAM_MARKET)
         bot.press("hide:2")
-        self.assertIn("в плюс сейчас нет", bot.search(STEAM_LIS))
+        self.assertIn("в плюс сейчас нет", bot.search(STEAM_MARKET))
         bot.press("set:unhide")
-        self.assertIn("1–1 из 1", bot.search(STEAM_LIS)[0])
+        self.assertIn("1–1 из 1", bot.search(STEAM_MARKET)[0])
 
     def test_loss_is_fine_when_circle_pays(self):
-        bot = make(None, lis_sell_fee=0.1, routes="steam_lis,lis_steam")
-        # Out: 10 -> 9 (-10%). Back: 10 -> 12 (+20%). Circle: +8%.
-        bot.prices = lambda: prices({"Out": 10, "Back": 10}, {"Out": 10, "Back": 13.8})
-        circles = []
-        bot.send_circle = lambda a, b, total: circles.append((a.name, b.name, round(total, 4)))
-        text = bot.circle()
-        self.assertEqual(circles, [("Out", "Back", 0.08)])  # Back -> Back would lose
-        # "Back" is a poor way out too (-34.8%), so the average way out is -22.4%.
-        self.assertIn("ниже <b>3%</b>", text)
+        bot = make(None, market_fee=0.1)
+        # Out: 10 -> 9 (-10%). Back: 10 -> 14 (+40%), affordable after selling two.
+        # Two of "Back" at most are bought for 35, so the way back gives 8 / 35.
+        bot.prices = lambda: prices({"Out": 10, "Back": 10}, {"Out": 10, "Back": 16.1})
+        circle, = bot.circles()
+        self.assertEqual((circle.out[0].signal.name, circle.out[0].qty), ("Out", 3))
+        self.assertEqual((circle.back[0].signal.name, circle.back[0].qty), ("Back", 2))
+        self.assertAlmostEqual(circle.profit, -3 + 8)
         sent = []
         bot.send_card = lambda s, rows: sent.append((s.name, bot.caption(s)))
         bot.notify()
-        self.assertEqual({n for n, _ in sent}, {"Out", "Back"})
-        self.assertIn("До <b>$10.80</b>", dict(sent)["Out"])
-        bot.cfg.lis_sell_fee = 0.2  # the circle no longer pays
+        self.assertEqual([n for n, _ in sent], ["Out"])
+        self.assertIn("до <b>$11.06</b>", sent[0][1])
+        bot.cfg.market_fee = 0.3  # the circle no longer pays
         bot.journal._run("DELETE FROM signals")
         sent.clear()
         bot.notify()
-        self.assertEqual([n for n, _ in sent], ["Back"])
-        circles.clear()
+        self.assertEqual((sent, bot.circles()), ([], []))
         self.assertIn("Кругов в плюс сейчас нет", bot.circle())
-        bot.notify_circle()
-        self.assertEqual(circles, [])
-        bot.cfg.lis_sell_fee = 0.1
-        bot.notify_circle(), bot.notify_circle()
-        self.assertEqual(len(circles), 1)
+        bot.said()
+        bot.notify_plan()
+        self.assertEqual(bot.said(), [])
+        bot.cfg.market_fee = 0.05
+        bot.notify_plan(), bot.notify_plan()
+        self.assertEqual(len(bot.said()), 1)
         TestBot(Config(), bot.journal, None, "t", 1)  # the timestamp is not a setting
 
     def test_settings_from_chat_are_kept(self):
         bot = make(None)
         bot.press("set:fee")
-        self.assertIn("две цены", bot.command("3.20"))
-        self.assertIn("расчёте: 20%", bot.command("3.20 4"))
-        bot.press("set:max"), bot.command("12,5")
+        self.assertIn("Сколько процентов", bot.command("3 4"))
+        self.assertIn("7.5%", bot.command("7,5%")[0])
+        bot.press("set:steam"), bot.command("$12,5")
         bot.press("set:roi"), bot.command("8%")
-        bot.press("set:lis_steam"), bot.press("set:steam_lis")
+        bot.press("set:market_steam"), bot.press("set:steam_market")
         again = TestBot(Config(), bot.journal, None, "t", 1)
-        self.assertEqual((again.cfg.lis_sell_fee, again.cfg.max_price, again.cfg.min_roi,
-                          again.cfg.routes, again.fee_known), (0.2, 12.5, 0.08, LIS_STEAM, True))
-        bot.press("set:lis_steam")
+        self.assertEqual((again.cfg.market_fee, again.cfg.steam_money, again.cfg.min_roi,
+                          again.cfg.routes), (0.075, 12.5, 0.08, MARKET_STEAM))
+        bot.press("set:market_steam")
         self.assertEqual(bot.cfg.routes, "")
         bot.notify()
 
     def test_reminds_once_when_lock_ends(self):
         bot = make(None)
         bot.prices = lambda: prices({"A": 10}, {"A": 12})
-        bot.add(STEAM_LIS, "A", 2, 7)
+        bot.add(STEAM_MARKET, "A", 2, 7)
         bot.remind()
-        self.assertFalse(hasattr(bot, "calls"))
+        self.assertEqual(bot.said(), [])
         self.assertIn("🔒 ещё примерно 8 дн.", bot.command("/deals")[0])
         bot.journal._run("UPDATE deals SET created = datetime('now', '-9 days')")
         self.assertIn("🔓", bot.command("/deals")[0])
+        bot.said()
         bot.remind(), bot.remind()
-        self.assertEqual(len(bot.calls), 1)
-        text = bot.calls[0][1]["text"]
-        self.assertIn("Сейчас с LIS ≈ $8.00 за шт. (+$2.00)", text)
+        text, = bot.said()
+        self.assertIn("Сейчас с Market.CSGO ≈ $9.50 за шт. (+$5.00)", text)
         self.assertIn("Обратно в Steam", text)
 
     def test_price_failure_gets_an_answer(self):
@@ -323,7 +396,7 @@ class ChatTest(unittest.TestCase):
         def fail():
             raise requests.ConnectionError
         bot.prices = fail
-        bot.handle({"message": {"chat": {"id": 1}, "from": {"id": 1}, "text": "/steam_lis"}})
+        bot.handle({"message": {"chat": {"id": 1}, "from": {"id": 1}, "text": "/steam_market"}})
         self.assertIn("Не удалось получить цены", bot.calls[-1][1]["text"])
 
     def test_strangers_ignored(self):
@@ -341,6 +414,198 @@ class ChatTest(unittest.TestCase):
                                 "text": "/stats"}})
         self.assertEqual(len(bot.calls), 1)
         self.assertIn("5", bot.calls[0][1]["text"])
+
+
+class SellTest(unittest.TestCase):
+    def deal(self, market, qty=2):
+        bot = make(market)
+        bot.prices = lambda: prices({"AK": 10}, {"AK": 12})
+        bot.add(STEAM_MARKET, "AK", qty, 7)
+        return bot
+
+    def test_lists_only_after_confirmation_and_once(self):
+        bot = self.deal(FakeMarket(assets=[1, 2, 3, 4]))
+        text, rows = bot.press("list:1")
+        self.assertIn("$9.99", text)
+        self.assertEqual(bot.market.sold, [])
+        bot.press(rows[0][0]["callback_data"])
+        self.assertIn("устарело", bot.press(rows[0][0]["callback_data"]))
+        self.assertEqual(bot.market.sold, [(1, 9.99), (2, 9.99)])
+
+    def test_own_price_and_typo(self):
+        bot = self.deal(FakeMarket(assets=[1]), 1)
+        bot.press("list:1")
+        self.assertIn("Не понял", bot.command("дорого"))
+        self.assertIn("опечатку", bot.command("1"))
+        self.assertEqual(bot.market.sold, [])
+        bot.press("list:1")
+        self.assertIn("Выставлено: 1", bot.command("12,5"))
+
+    def test_errors_are_reported(self):
+        bot = self.deal(FakeMarket(assets=[1, 2], error=MarketUnknown("Timeout")))
+        bot.press("list:1")
+        self.assertIn("Не всё получилось: Timeout", bot.command("10"))
+        bot = self.deal(FakeMarket())
+        self.assertIn("не видит", bot.press("list:1"))
+        self.assertEqual(bot.market.refreshed, 1)
+
+    def test_without_key(self):
+        bot = self.deal(None)
+        for reply in (bot.press("list:1"), bot.press("cut:1:1000"), bot.command("🏷 На продаже"),
+                      bot.command("/balance")):
+            self.assertIn("MARKET_API_KEY", reply)
+        self.assertEqual(len(bot.command("/deals")[1][0]), 1)
+        bot.check_sales()
+
+    def test_selling_offers_lower_price(self):
+        item = {"item_id": "5", "market_hash_name": "AK", "price": 11.0, "currency": "USD", "status": "1"}
+        bot = self.deal(FakeMarket(items=[item], health={"site_online": False}))
+        text, rows = bot.command("🏷 На продаже")
+        self.assertIn("Продажи выключены", text)
+        bot.press(rows[0][0]["callback_data"])
+        self.assertEqual(bot.market.repriced, [(5, 9.99)])
+
+    def test_sold_skin_is_announced_once_and_again_when_late(self):
+        item = {"item_id": "5", "market_hash_name": "AK", "price": 10.0, "currency": "USD",
+                "status": "2", "left": 7200}
+        bot = self.deal(FakeMarket(items=[item]))
+        bot.check_sales(), bot.check_sales()
+        self.assertEqual(len(bot.calls), 1)
+        self.assertIn("120 мин", bot.calls[0][1]["caption"])
+        done = json.loads(bot.calls[0][1]["reply_markup"])["inline_keyboard"][1][0]["callback_data"]
+        item["left"] = 600
+        bot.check_sales(), bot.check_sales()
+        self.assertEqual(len(bot.calls), 2)
+        self.assertIn("Скоро отменят", bot.calls[1][1]["caption"])
+        self.assertIn("+$2.50", bot.press(done))
+        self.assertIn("уже записана", bot.press(done))
+        self.assertEqual(bot.journal.active()[0]["qty"], 1)
+        item.update(item_id="6", settlement=1)
+        bot.check_sales()
+        self.assertEqual(len(bot.calls), 2)
+
+    def test_own_skins_are_not_undercut(self):
+        items = [{"item_id": str(n), "market_hash_name": "AK", "price": price, "currency": "USD",
+                  "status": "1"} for n, price in ((5, 12.0), (6, 10.0))]
+        bot = self.deal(FakeMarket(items=items))
+        self.assertEqual(bot.command("/selling")[1], [])
+        bot.notify_undercut()
+        self.assertFalse(hasattr(bot, "calls"))
+        bot.market.items.pop()
+        bot.notify_undercut(), bot.notify_undercut()
+        self.assertEqual(len(bot.calls), 1)
+
+
+class MoneyTest(unittest.TestCase):
+    def test_free_money_follows_the_deals(self):
+        bot = make(None)
+        self.assertEqual(bot.money(), (35, 0))
+        bot.add(STEAM_MARKET, "A", 2, 10)
+        self.assertEqual(bot.money(), (15, 0))
+        bot.command("/sold 1 1 9")
+        self.assertEqual(bot.money(), (15, 9))
+        bot.add(MARKET_STEAM, "B", 1, 8)
+        bot.command("/sold 3 12")
+        self.assertEqual(bot.money(), (27, 1))
+        bot.press("undo:1")
+        self.assertEqual(bot.money(), (37, 1))
+        bot.journal._run("UPDATE deals SET created='2020-01-01', closed='2020-01-01'")
+        bot.press("set:steam"), bot.command("50")
+        self.assertEqual(bot.money(), (50, 1))
+
+    def test_plan_fits_into_the_money(self):
+        bot = make(None)
+        bot.prices = lambda: prices({"Big": 40, "Out": 10, "Small": 2, "Back": 4},
+                                    {"Big": 40, "Out": 10, "Small": 2, "Back": 5.75})
+        plan = bot.plan()
+        self.assertEqual({(x.signal.name, x.qty) for x in plan.out}, {("Out", 2), ("Small", 7)})
+        self.assertEqual([(x.signal.name, x.qty) for x in plan.back], [("Back", 5)])
+        self.assertLessEqual(sum(x.cost for x in plan.out), 35)
+        self.assertLessEqual(sum(x.cost for x in plan.back), plan.cash)
+        # 34 spent in Steam brings 32.3; 20 of it buys five for 4 that bring 5 each.
+        self.assertAlmostEqual(plan.end, 1 + 12.3 + 25)
+        self.assertIsNone(bot.command("💎 План"))
+        text, = bot.said()
+        self.assertIn("плюс <b>$3.30", text)
+        self.assertLess(len(text), 4000)
+
+    def test_plan_after_the_first_step(self):
+        bot = make(None, steam_money=0.0, market_money=9.0)
+        bot.prices = lambda: prices({"Back": 4}, {"Back": 5.75})
+        plan = bot.plan()
+        self.assertEqual((plan.out, plan.back[0].qty), ((), 1))  # two thirds at most in one skin
+        bot.send_plan()
+        self.assertIn("Купи сейчас · Market.CSGO", bot.said()[0])
+
+    def test_plan_without_money(self):
+        bot = make(None, steam_money=10.0)
+        bot.prices = lambda: prices({"Out": 10, "Back": 4}, {"Out": 10, "Back": 5.75})
+        bot.add(STEAM_MARKET, "Out", 1, 10)
+        text = bot.send_plan()[0]
+        self.assertIn("через 8 дн.", text)
+        self.assertEqual(bot.circles(), [])
+
+    def test_pick_prefers_profit_and_respects_limits(self):
+        a, b = Signal(MARKET_STEAM, "A", 1, 1.5, 9, 25), Signal(MARKET_STEAM, "B", 5, 6, 9, 100)
+        self.assertEqual(pick([a, b], 16, 4), (Lot(a, 5), Lot(b, 2)))
+        self.assertEqual(pick([a, b], 16, 1), (Lot(a, 5),))
+        self.assertEqual(pick([b], 5, 4), (Lot(b, 1),))  # two thirds would be too little
+        self.assertEqual(pick([b], 4, 4), ())
+
+
+class ClientTest(unittest.TestCase):
+    def setUp(self):
+        patch = mock.patch("skin_arbitrage.marketplace.PAUSE", 0)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def client(self, data=None, status=200, error=None, currency="USD"):
+        """Answers `data` to everything except the questions about currency."""
+        def get(url, params=None, **kwargs):
+            if error:
+                raise error
+            self.asked.append((url.rsplit("/v2/")[1], params))
+            usd = {"success": True, "items": [{"market_hash_name": "A", "price": "10"}]}
+            answer = {"get-money": {"success": True, "money": 90, "currency": currency},
+                      "prices/USD.json": usd,
+                      "prices/RUB.json": {"items": [{"market_hash_name": "A", "price": "900"}]},
+                      }.get(self.asked[-1][0], data)
+            return mock.Mock(status_code=status, json=lambda: answer)
+        self.asked = []
+        client = MarketClient("SECRET")
+        client.http = mock.Mock(get=get)
+        return client
+
+    def test_key_never_leaks(self):
+        for client in (self.client(error=requests.ConnectionError("url?key=SECRET")),
+                       self.client({"success": False, "error": "bad SECRET"})):
+            with self.assertRaises((MarketError, MarketUnknown)) as caught:
+                client.listed()
+            self.assertNotIn("SECRET", str(caught.exception))
+
+    def test_prices_are_sent_in_units_of_the_account(self):
+        for currency, price in (("USD", 4350), ("RUB", 39150)):
+            self.client({"success": True}, currency=currency).sell(1, 4.35)
+            self.assertEqual(self.asked[-1], (
+                "add-to-sale", {"key": "SECRET", "id": 1, "price": price, "cur": currency}))
+        with self.assertRaises(ValueError):
+            self.client({"success": True}).set_price(1, 0)
+
+    def test_prices_are_returned_in_usd(self):
+        data = [{"market_hash_name": "A", "price": 225000}, {"market_hash_name": "B", "price": 1}]
+        client = self.client({"success": True, "currency": "RUB", "data": data}, currency="RUB")
+        self.assertEqual(client.cheapest("A"), 25)
+        self.assertEqual(client.balance(), (1, 0, "RUB"))
+        item = {"item_id": "1", "price": 450, "currency": "RUB"}
+        self.assertEqual(self.client({"success": True, "items": [item]}).listed()[0]["price"], 5)
+
+    def test_unclear_answers(self):
+        with self.assertRaises(MarketUnknown):
+            self.client({"success": False, "error": "x", "code": 2}).buy("A", 1, "c")
+        with self.assertRaises(MarketUnknown):
+            self.client({}, status=502).listed()
+        with self.assertRaises(MarketError):
+            self.client(currency="BTC").balance()
 
 
 if __name__ == "__main__":

@@ -6,65 +6,84 @@ import re
 import time
 from dataclasses import dataclass, replace
 from html import escape
+from pathlib import Path
 from urllib.parse import quote
 
 import requests
 from dotenv import load_dotenv
 
-from .card import render, render_circle
+from .card import (GOLD, MUTED, RED, WHITE, plural, render, render_plan, render_sold,
+                   render_total)
 from .journal import Journal
-from .lis import LisClient, LisError, LisUnknown
-from .market import (LIS_STEAM, PLACES, STEAM_LIS, PriceCache, current_net, find_signals,
-                     split_name)
+from .marketplace import MarketClient, MarketError, MarketUnknown
+from .market import (MARKET_STEAM, PLACES, STEAM_MARKET, Lot, Plan, PriceCache, current_net,
+                     find_signals, market_url, pick, split_name)
 
 TITLES = {
-    LIS_STEAM: "LIS → Steam · плюс на кошелёк Steam",
-    STEAM_LIS: "Steam → LIS · плюс деньгами",
+    MARKET_STEAM: "Market.CSGO → Steam · плюс на кошелёк Steam",
+    STEAM_MARKET: "Steam → Market.CSGO · плюс деньгами",
 }
 COMMANDS = {
-    "steam_lis": "Купить в Steam, продать на LIS",
-    "lis_steam": "Купить на LIS, продать в Steam",
-    "circle": "Итог туда и обратно",
-    "deals": "Открытые сделки",
+    "plan": "Что купить на весь баланс",
+    "circle": "Лучшие пары туда и обратно",
+    "steam_market": "Купить в Steam, продать на Market.CSGO",
+    "market_steam": "Купить на Market.CSGO, продать в Steam",
+    "deals": "Мои деньги и открытые сделки",
+    "selling": "Что выставлено на Market.CSGO",
     "stats": "Моя прибыль",
     "report": "Проверить старые сигналы без денег",
-    "settings": "Настройки",
-    "balance": "Баланс LIS-SKINS",
-    "help": "Все команды",
+    "settings": "Баланс, комиссия, уведомления",
+    "help": "Как всем пользоваться",
 }
 PAGE = 10  # cards per search, circles per message
-AVERAGE_OF = 5
+PUSH = 3  # deals sent without asking, per scan
+PLAN_ROI = 0.03  # profit of a whole circle worth a message without asking
+LOTS = 3, 4  # different skins in the two steps of a plan: more is too much manual work
 LOCK_DAYS = 8  # 7 days, rounded up by Steam to its daily reset
 STALE_HOURS = 24
+SALES_CHECK = 120  # seconds between looks for sold skins
+SITE = "https://market.csgo.com/ru/"
+COVER = Path(__file__).parent / "assets" / "cover.jpg"
+NO_KEY = ("Для этого нужен ключ Market.CSGO.\n\nСоздай его на market.csgo.com в разделе API и "
+          "впиши в Railway → Variables → <code>MARKET_API_KEY</code>. В чат ключ не отправляй.")
 PANEL = {  # buttons at the bottom of the chat
-    "🟡 Steam → LIS": "/steam_lis",
-    "🔵 LIS → Steam": "/lis_steam",
+    "💎 План": "/plan",
     "🔄 Полный круг": "/circle",
+    "🟡 Steam → Market": "/steam_market",
+    "🔵 Market → Steam": "/market_steam",
     "📂 Мои сделки": "/deals",
+    "🏷 На продаже": "/selling",
     "📊 Прибыль": "/stats",
-    "🧪 Проверка": "/report",
     "⚙️ Настройки": "/settings",
 }
+OLD = {  # buttons and commands that may still be in the chat
+    "🟡 Steam → LIS": "/steam_market", "/steam_lis": "/steam_market",
+    "🔵 LIS → Steam": "/market_steam", "/lis_steam": "/market_steam",
+    "🧪 Проверка": "/report",
+}
 QUESTIONS = {
-    "fee": ("<b>Комиссия LIS</b>\n\nОткрой на lis-skins.com продажу любого своего скина и "
-            "найди такой же в покупке. Отправь две цены через пробел: сколько дают тебе и "
-            "за сколько продают.\n\nНапример: <code>3.20 4.00</code>"),
-    "max": "Сколько максимум тратить на один скин? Отправь число, например <code>35</code>",
+    "steam": "Сколько денег свободно в Steam? Отправь сумму в долларах, например <code>35</code>",
+    "market": ("Сколько денег свободно на Market.CSGO? Отправь сумму в долларах, "
+               "например <code>0</code>"),
+    "fee": ("<b>Комиссия Market.CSGO</b>\n\nСколько процентов площадка берёт с продажи? "
+            "Отправь число, например <code>5</code>"),
     "roi": "С какого плюса показывать сделки? Отправь процент, например <code>5</code>",
 }
-HELP = """<b>Всё управление – кнопками внизу</b>
+HELP = """<b>Как пользоваться</b>
 
-🟡 <b>Steam → LIS</b> – купить в Steam, продать на LIS за деньги
-🔵 <b>LIS → Steam</b> – купить на LIS, продать в Steam на баланс
-🔄 <b>Полный круг</b> – готовые варианты туда и обратно в плюс
-📂 <b>Мои сделки</b> – что куплено, там же кнопка «Продал»
-📊 <b>Прибыль</b> – сколько заработано
-🧪 <b>Проверка</b> – были бы старые сигналы в плюсе
-⚙️ <b>Настройки</b> – комиссия, лимиты и уведомления
+1. Нажми <b>💎 План</b>: покажу, что и сколько купить на твой баланс
+2. Купи скин в Steam и нажми под планом <b>«Купил»</b>
+3. Через неделю напишу, что скин можно продавать
+4. Когда деньги придут, покажу, что купить на обратный путь
 
-Когда у купленного скина закончится блокировка, я напомню сам.
+<b>Остальные кнопки</b>
 
-Купил скин? Нажми «Купил» под его карточкой."""
+🔄 Полный круг: лучшие пары «туда и обратно»
+🟡 🔵 Поиск сделок в одну сторону
+📂 Мои сделки: сколько денег и где они
+🏷 На продаже: что выставлено и не дешевле ли у других
+📊 Прибыль: сколько заработано
+⚙️ Настройки: баланс, комиссия, уведомления"""
 
 
 def numbers(text):
@@ -97,16 +116,18 @@ def percent(value):
 
 @dataclass
 class Config:
-    lis_sell_fee: float = 0.20
+    market_fee: float = 0.05
     min_roi: float = 0.05
     max_roi: float = 0.60
     min_price: float = 1.0
-    max_price: float = 50.0
+    max_price: float = 50.0  # replaced by the free money, see Bot.find
+    steam_money: float = 35.0  # free money; deals written down later change it
+    market_money: float = 0.0
     min_count: int = 5
-    min_sales: int = 30  # real sales per month
+    min_sales: int = 8  # real sales per week
     max_volatility: float = 1.15
     daily_limit: float = 50.0
-    routes: str = STEAM_LIS  # comma-separated
+    routes: str = STEAM_MARKET  # comma-separated
     live_buy: bool = False
 
     @classmethod
@@ -117,13 +138,16 @@ class Config:
             for k, default in vars(cls()).items()
             if k != "live_buy" and env.get(k.upper())
         }
+        # Names from before Market.CSGO replaced LIS-SKINS.
+        if "routes" in values:
+            values["routes"] = values["routes"].replace("lis", "market")
         return cls(**values, live_buy=env.get("LIVE_BUY") == "1")
 
 
 class Bot:
-    def __init__(self, cfg, journal, lis, token, chat_id, prices=None):
-        self.cfg, self.journal, self.lis = cfg, journal, lis
-        self.waiting = None  # ("took", signal id) or ("sold", deal id), or a key of QUESTIONS
+    def __init__(self, cfg, journal, market, token, chat_id, prices=None):
+        self.cfg, self.journal, self.market = cfg, journal, market
+        self.waiting = None  # ("took", signal id), ("sold" or "list", deal id), or a key of QUESTIONS
         self.prices = prices or PriceCache()
         self.load_settings()
         self.api, self.chat_id = f"https://api.telegram.org/bot{token}/", str(chat_id)
@@ -147,40 +171,56 @@ class Bot:
     def send(self, text, buttons=None):
         params = {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML",
                   "link_preview_options": {"is_disabled": True}}
-        params["reply_markup"] = {"inline_keyboard": buttons} if buttons else {
-            "keyboard": [list(PANEL)[i:i + 2] for i in range(0, len(PANEL), 2)],
-            "resize_keyboard": True, "is_persistent": True}
+        params["reply_markup"] = {"inline_keyboard": buttons} if buttons else self.panel()
         self.tg("sendMessage", **params)
+
+    @staticmethod
+    def panel():
+        keys = list(PANEL)
+        return {"keyboard": [keys[i:i + 2] for i in range(0, len(keys), 2)],
+                "resize_keyboard": True, "is_persistent": True}
+
+    def money(self):
+        """Free money in Steam and on Market.CSGO, by the written down deals."""
+        saved = self.journal.settings()
+        return (self.journal.money(self.cfg.steam_money, saved.get("steam_money_at", ""),
+                                   STEAM_MARKET, MARKET_STEAM),
+                self.journal.money(self.cfg.market_money, saved.get("market_money_at", ""),
+                                   MARKET_STEAM, STEAM_MARKET))
+
+    def capital(self):
+        return sum(self.money()) + sum(d["qty"] * d["buy"] for d in self.journal.active())
 
     def caption(self, s):
         # Above this price the deal drops below MIN_ROI, or the circle stops paying.
-        other = self.average(LIS_STEAM if s.route == STEAM_LIS else STEAM_LIS)
-        repaid = other if s.route == STEAM_LIS else 1
-        floor = 0 if repaid > 1 else self.cfg.min_roi
-        limit = s.sell_net * repaid / (1 + floor)
-        circle = ("" if other == 1 else "🔄 Весь круг с обратной сделкой:  "
-                  f"<b>{percent((1 + s.roi) * other - 1)}</b>\n")
-        buy_at, sell_at = PLACES[s.route]
+        other = self.gain() if s.route == STEAM_MARKET else 1
+        floor = 0 if other > 1 else self.cfg.min_roi
+        limit = s.sell_net * other / (1 + floor)
         weapon, finish, wear = split_name(s.name)
         title = f"{weapon} | {finish}" if weapon else finish
-        parts = [
-            f"<b>{escape(title)}</b>" + (f"\n{escape(wear)}" if wear else ""),
-            f"🛒 Купить {buy_at}:  <b>${s.buy:.2f}</b>\n"
-            f"💵 На руки {sell_at}:  <b>${s.sell_net:.2f}</b>\n"
-            f"{'📈 Плюс' if s.profit >= 0 else '📉 Потеря'} по расчёту:  <b>{money(s.profit)}</b>  ({percent(s.roi)})",
-            f"🔥 Продаж за месяц:  <b>{s.sales}</b>",
-            f"<blockquote>{circle}✅ До <b>${limit:.2f}</b> – можно брать\n"
-            f"⛔️ Дороже – пропусти</blockquote>",
-        ]
-        return "\n\n".join(parts)
+        free = self.money()[0 if s.route == STEAM_MARKET else 1]
+        qty = min(int(free / s.buy), s.max_qty)
+        advice = f"✅ Бери, если цена до <b>${limit:.2f}</b>\n" + (
+            f"📦 Количество: до <b>{qty} шт.</b>" if qty else
+            "💤 Свободных денег на этой стороне пока нет")
+        if s.route == STEAM_MARKET and s.roi < 0:
+            advice += (f"\n🔄 Здесь {percent(s.roi)}, но обратная сделка даёт "
+                       f"≈ {percent(other - 1)}")
+        return (f"<b>{escape(title)}</b>" + (f"\n{escape(wear)}" if wear else "")
+                + f"\n\n<blockquote>{advice}</blockquote>")
 
     def send_card(self, signal, buttons):
-        self.send_photo(render(signal), self.caption(signal), buttons)
+        circle = (1 + signal.roi) * self.gain() - 1
+        self.send_photo(render(signal, circle), self.caption(signal), buttons)
 
-    def send_photo(self, png, caption, buttons):
-        self.tg("sendPhoto", files={"photo": ("deal.png", png, "image/png")},
+    def send_photo(self, image, caption, buttons):
+        if len(re.sub("<[^>]+>", "", caption)) > 1000:  # Telegram allows 1024 characters
+            self.send_photo(image, "", [])
+            return self.send(caption, buttons)
+        markup = {"inline_keyboard": buttons} if buttons else self.panel()
+        self.tg("sendPhoto", files={"photo": ("card.jpg", image, "image/jpeg")},
                 chat_id=self.chat_id, caption=caption, parse_mode="HTML",
-                reply_markup=json.dumps({"inline_keyboard": buttons}))
+                reply_markup=json.dumps(markup))
 
     def setup(self):
         """Command menu and profile texts; cosmetic, so failures are ignored."""
@@ -188,145 +228,215 @@ class Bot:
             self.tg("setMyCommands", commands=[
                 {"command": c, "description": t} for c, t in COMMANDS.items()])
             self.tg("setMyShortDescription",
-                    short_description="Сделки со скинами CS2 между Steam и LIS-SKINS")
+                    short_description="Сделки со скинами CS2 между Steam и Market.CSGO")
             self.tg("setMyDescription", description=(
-                "Сравниваю цены скинов CS2 в Steam и на LIS-SKINS, считаю комиссии "
+                "Сравниваю цены скинов CS2 в Steam и на Market.CSGO, считаю комиссии "
                 "и присылаю сделки, где по расчёту остаётся плюс."))
         except ConnectionError as e:
             print("setup:", e, flush=True)
 
     def send_signal(self, s):
         signal_id = self.journal.add_signal(s)
-        links = [{"text": "Открыть в Steam", "url": steam_url(s.name)}]
-        if s.url:
-            links.append({"text": "Открыть на LIS", "url": s.url})
-        if s.route == LIS_STEAM:
+        links = [{"text": "Steam", "url": steam_url(s.name)},
+                 {"text": "Market.CSGO", "url": market_url(s.name)}]
+        if s.route == MARKET_STEAM:
             links.reverse()  # the place to buy comes first
         actions = [{"text": "✅ Купил", "callback_data": f"took:{signal_id}"}]
-        if s.route == LIS_STEAM and self.lis:
+        if s.route == MARKET_STEAM and self.market and self.cfg.live_buy:
             actions = [{"text": f"Купить ≤ ${s.buy:.2f}", "callback_data": f"buy:{signal_id}"}]
         actions.append({"text": "🙈 Скрыть", "callback_data": f"hide:{signal_id}"})
         self.send_card(s, [links, actions])
 
-    def find(self, **overrides):
+    def find(self, route, min_roi=None, limit=None):
+        """Deals one way that the money is enough for, best first."""
+        cfg = replace(self.cfg, routes=route, max_price=self.capital() if limit is None else limit,
+                      min_roi=self.cfg.min_roi if min_roi is None else min_roi)
         hidden = self.journal.hidden()
-        return [s for s in find_signals(self.prices(), replace(self.cfg, **overrides))
-                if s.name not in hidden]
+        return [s for s in find_signals(self.prices(), cfg) if s.name not in hidden]
 
-    def average(self, route):
-        """Average multiplier of the best deals one way; 1 if there are none."""
-        floor = {"min_roi": -0.9} if route == STEAM_LIS else {}
-        best = self.find(routes=route, **floor)[:AVERAGE_OF]
-        return sum(1 + s.roi for s in best) / len(best) if best else 1
+    def gain(self):
+        """What a dollar on Market.CSGO turns into after the way back, if all
+        the money goes there: the best deals alone would promise too much."""
+        capital = self.capital()
+        lots = pick(self.find(MARKET_STEAM), capital, LOTS[1])
+        return 1 + sum(x.income - x.cost for x in lots) / capital if lots else 1
 
-    def worth(self, signals, floor=0):
-        """A loss on the way out is fine as long as the whole circle pays."""
-        gain = self.average(LIS_STEAM)
-        return [s for s in signals if s.roi >= self.cfg.min_roi or (
-            s.route == STEAM_LIS and (1 + s.roi) * gain - 1 > floor)]
+    def outward(self, floor=0):
+        """Deals Steam -> Market.CSGO for the free money. This step usually
+        loses a little, which is fine as long as the whole circle pays."""
+        gain = self.gain()
+        return [s for s in self.find(STEAM_MARKET, -0.9, self.money()[0])
+                if s.roi >= self.cfg.min_roi or (1 + s.roi) * gain - 1 > floor]
 
-    def pairs(self):
-        """Circles that end in profit, best first: (way out, way back, total ROI)."""
-        out = self.find(routes=STEAM_LIS, min_roi=-0.9)[:PAGE]
-        back = self.find(routes=LIS_STEAM)[:PAGE]
-        pairs = [(a, b, (1 + a.roi) * (1 + b.roi) - 1) for a in out for b in back]
-        return sorted((p for p in pairs if p[2] > 0), key=lambda p: p[2], reverse=True)[:PAGE]
+    def plan(self):
+        """The best use of all free money."""
+        steam, market = self.money()
+        out = pick(self.outward(), steam, LOTS[0], self.gain())
+        cash = market + sum(x.income for x in out)
+        plan = Plan(steam, market, out, pick(self.find(MARKET_STEAM, limit=cash), cash, LOTS[1]))
+        # Steps that end in a loss are not offered.
+        return plan if plan.profit > 0 else Plan(steam, market, (), pick(
+            self.find(MARKET_STEAM, limit=market), market, LOTS[1]))
 
-    def send_circle(self, a, b, total):
-        text = (
-            f"<b>🔄 Круг в плюс: {percent(total)}</b>\n\n"
-            f"<b>Шаг 1. Steam → LIS</b>\n{link(steam_url(a.name), a.name)}\n"
-            f"🛒 Купить в Steam:  <b>${a.buy:.2f}</b>\n"
-            f"💵 На руки с LIS:  <b>${a.sell_net:.2f}</b>  ({percent(a.roi)})\n\n"
-            f"<b>Шаг 2. LIS → Steam</b>\n{link(b.url, b.name)}\n"
-            f"🛒 Купить на LIS:  <b>${b.buy:.2f}</b>\n"
-            f"💵 На руки со Steam:  <b>${b.sell_net:.2f}</b>  ({percent(b.roi)})\n\n"
-            f"🔥 Продаж за месяц:  {a.sales} и {b.sales}\n\n"
-            f"<blockquote>Если цена выросла, круг выйдет в ноль при покупке\n"
-            f"шага 1 за <b>${a.buy * (1 + total):.2f}</b> или шага 2 за "
-            f"<b>${b.buy * (1 + total):.2f}</b></blockquote>")
-        first, second = self.journal.add_signal(a), self.journal.add_signal(b)
-        rows = [[{"text": "Шаг 1: Steam", "url": steam_url(a.name)}]
-                + ([{"text": "Шаг 2: LIS", "url": b.url}] if b.url else []),
-                [{"text": "✅ Купил шаг 1", "callback_data": f"took:{first}"},
-                 {"text": "✅ Купил шаг 2", "callback_data": f"took:{second}"}]]
-        self.send_photo(render_circle(a, b, total), text, rows)
+    def lot_line(self, lot, url):
+        s = lot.signal
+        return f"{lot.qty} × {link(url(s.name), s.name)} по ${s.buy:.2f}"
+
+    def send_plan(self):
+        """Sends the plan; returns a text instead if there is nothing to buy."""
+        self.tg("sendChatAction", chat_id=self.chat_id, action="upload_photo")
+        plan = self.plan()
+        if not plan.out and not plan.back:
+            return self.nothing_to_buy(plan)
+        now, where, url = ((plan.out, "Steam", steam_url) if plan.out else
+                           (plan.back, "Market.CSGO", market_url))
+        text = f"<b>Купи сейчас · {where}</b>\n" + "\n".join(self.lot_line(x, url) for x in now)
+        if plan.out and plan.back:
+            text += ("\n\n<b>Потом · Market.CSGO</b>\n"
+                     + "\n".join(self.lot_line(x, market_url) for x in plan.back)
+                     + "\n<i>Цены изменятся, этот шаг пересчитаю, когда придут деньги.</i>")
+        text += (f"\n\n<blockquote>${plan.start:.2f} → ≈ ${plan.end:.2f}, плюс "
+                 f"<b>${plan.profit:.2f}</b>")
+        if plan.out:
+            text += ("\n⏳ Весь круг: около 3–4 недель\n💵 Можно остановиться после шага 1: "
+                     f"на Market.CSGO будет ≈ ${plan.cash:.2f}, "
+                     "их можно вывести за вычетом комиссии за вывод")
+        text += "</blockquote>"
+        rows = []
+        for lot in now:
+            signal_id = self.journal.add_signal(lot.signal)
+            finish = split_name(lot.signal.name)[1][:22]
+            rows.append([{"text": f"🛒 {finish}", "url": url(lot.signal.name)},
+                         {"text": f"✅ Купил {lot.qty} шт.", "callback_data": f"took:{signal_id}:{lot.qty}"}])
+        rows.append([{"text": "✏️ Изменить баланс", "callback_data": "set:steam"}])
+        self.send_photo(render_plan(plan, "План на баланс"), text, rows)
+        return self.stale_note()
+
+    def nothing_to_buy(self, plan):
+        text = ("<b>Сейчас покупать нечего</b>\n\n"
+                f"Свободно в Steam: <b>${plan.steam:.2f}</b>\n"
+                f"Свободно на Market.CSGO: <b>${plan.market:.2f}</b>")
+        locked = [d for d in self.journal.active() if d["age"] < LOCK_DAYS]
+        if locked:
+            days = math.ceil(min(LOCK_DAYS - d["age"] for d in locked))
+            text += f"\n\n🔒 Ближайший скин разблокируется примерно через {days} дн."
+        elif plan.start >= self.cfg.min_price:
+            text += "\n\nВыгодных сделок на эту сумму нет. Напишу, когда появятся."
+        return text, [[{"text": "✏️ Баланс Steam", "callback_data": "set:steam"},
+                       {"text": "✏️ Баланс Market", "callback_data": "set:market"}]]
+
+    def stale_note(self):
+        age = self.prices().steam_age
+        return (f"⚠️ Цены Steam устарели на {age:.0f} ч. Обязательно сверяй перед покупкой."
+                if age > STALE_HOURS else None)
+
+    def circles(self):
+        """Pairs that end in profit, best first, every skin at most once."""
+        steam, options = self.money()[0], []
+        back = self.find(MARKET_STEAM)[:30]
+        for a in self.find(STEAM_MARKET, -0.9, steam)[:30]:
+            first = Lot(a, min(int(steam / a.buy), a.max_qty))
+            for b in back:
+                qty = min(int(first.income / b.buy), b.max_qty)
+                if qty:
+                    options.append(Plan(first.cost, 0, (first,), (Lot(b, qty),)))
+        best, used = [], set()
+        for c in sorted(options, key=lambda c: c.profit, reverse=True):
+            names = {c.out[0].signal.name, c.back[0].signal.name}
+            if c.profit >= 0.01 and not names & used:
+                best.append(c)
+                used |= names
+        return best[:PAGE]
+
+    def send_circle(self, c):
+        a, b = c.out[0], c.back[0]
+        text = (f"<b>Круг на ${c.start:.2f}: плюс ${c.profit:.2f}</b>\n\n"
+                f"<b>1.</b> Купить в Steam, продать на Market.CSGO\n{self.lot_line(a, steam_url)}\n\n"
+                f"<b>2.</b> Купить на Market.CSGO, продать в Steam\n{self.lot_line(b, market_url)}\n\n"
+                f"<blockquote>Ещё в плюсе, если шаг 1 не дороже "
+                f"<b>${a.signal.buy + c.profit / a.qty:.2f}</b> за штуку</blockquote>")
+        first, second = self.journal.add_signal(a.signal), self.journal.add_signal(b.signal)
+        self.send_photo(render_plan(c, "Полный круг"), text, [
+            [{"text": "🛒 Шаг 1: Steam", "url": steam_url(a.signal.name)},
+             {"text": "🛒 Шаг 2: Market", "url": market_url(b.signal.name)}],
+            [{"text": "✅ Купил шаг 1", "callback_data": f"took:{first}:{a.qty}"},
+             {"text": "✅ Купил шаг 2", "callback_data": f"took:{second}:{b.qty}"}]])
 
     def circle(self):
         """Sends a card for every paying circle and returns the summary."""
         self.tg("sendChatAction", chat_id=self.chat_id, action="upload_photo")
-        pairs = self.pairs()
-        for pair in pairs:
-            self.send_circle(*pair)
-        text = (f"<b>Кругов в плюс: {len(pairs)}</b>" if pairs else
-                "<b>Кругов в плюс сейчас нет.</b>\nНапишу сам, когда появятся.")
-        # The fee at which the average circle ends at zero.
-        average = self.average(STEAM_LIS) * self.average(LIS_STEAM)
-        limit = 1 - (1 - self.cfg.lis_sell_fee) / average
-        text += (f"\n\nКомиссия LIS в расчёте: {self.cfg.lis_sell_fee:.0%}"
-                 + ("" if self.fee_known else " (предположение, укажи свою в «Настройках»)"))
-        if limit > 0:
-            text += f"\nСредний круг в плюсе, пока она ниже <b>{limit:.0%}</b>"
-        if self.prices().steam_age > STALE_HOURS:
-            text += "\n\n⚠️ Цены Steam устарели. Обязательно сверяй."
-        return text
+        circles = self.circles()
+        for c in circles:
+            self.send_circle(c)
+        if not circles:
+            return ("<b>Кругов в плюс сейчас нет</b>\n\n"
+                    f"Свободно в Steam: ${self.money()[0]:.2f}. Напишу, когда появятся.")
+        text = (f"<b>{plural(len(circles), 'круг', 'круга', 'кругов')} в плюс</b>\n\n"
+                "Каждый рассчитан отдельно на твой свободный баланс. Чтобы разложить деньги "
+                "сразу на несколько скинов, нажми «💎 План».")
+        return text + ("\n\n" + self.stale_note() if self.stale_note() else "")
 
-    def notify_circle(self):
-        """Tells about a paying circle by itself, at most twice a day."""
-        last = float(self.journal.settings().get("circle_sent_at", 0))
-        pairs = self.pairs()
-        if (time.time() - last < 12 * 3600 or not pairs or pairs[0][2] < self.cfg.min_roi
-                or self.prices().steam_age > STALE_HOURS):
-            return
-        self.send(self.circle())
-        self.journal.set_setting("circle_sent_at", time.time())
+    def once_a_day(self, key):
+        last = float(self.journal.settings().get(key, 0))
+        if time.time() - last < 24 * 3600:
+            return False
+        self.journal.set_setting(key, time.time())
+        return True
+
+    def notify_plan(self):
+        """Once a day, if free money can work with enough profit."""
+        plan = self.plan()
+        used = sum(x.cost for x in plan.out or plan.back)
+        if (used and plan.profit / used >= PLAN_ROI
+                and self.prices().steam_age <= STALE_HOURS and self.once_a_day("plan_sent_at")):
+            self.send_plan()
+
+    def notify_undercut(self):
+        """Once a day, if somebody sells the same skins cheaper."""
+        if self.market:
+            text, rows = self.selling()
+            if rows and self.once_a_day("undercut_sent_at"):
+                self.send(text, rows)
 
     def notify(self):
         """Periodic scan of cfg.routes: only deals not shown in the last day."""
-        if not self.cfg.routes:
-            return
-        found = self.worth(self.find(min_roi=-0.5), self.cfg.min_roi)
         if self.prices().steam_age > STALE_HOURS:
             return
-        for s in [s for s in found if not self.journal.recently_sent(s)][:PAGE]:
+        found = []
+        if STEAM_MARKET in self.cfg.routes:
+            found += self.outward(PLAN_ROI)
+        if MARKET_STEAM in self.cfg.routes:
+            found += self.find(MARKET_STEAM, limit=self.money()[1])
+        for s in [s for s in found if not self.journal.recently_sent(s)][:PUSH]:
             self.send_signal(s)
 
     def search(self, route, offset=0):
         self.tg("sendChatAction", chat_id=self.chat_id, action="upload_photo")
-        # This leg usually loses a little and the way back repays it.
-        floor = {"min_roi": -0.5} if route == STEAM_LIS else {}
-        found = self.worth(self.find(routes=route, **floor))
+        steam, market = self.money()
+        found = self.outward() if route == STEAM_MARKET else self.find(route)
         page = found[offset:offset + PAGE]
+        free = (f"Свободно в Steam: ${steam:.2f}" if route == STEAM_MARKET else
+                f"Свободно на Market.CSGO: ${market:.2f}")
         if not page:
             return f"<b>{TITLES[route]}</b>\n\n" + (
-                "Больше сделок нет." if offset else "Сделок в плюс сейчас нет.")
+                "Больше сделок нет." if offset else f"Сделок в плюс сейчас нет.\n{free}")
         for s in page:
             self.send_signal(s)
         end = offset + len(page)
-        text = f"<b>{TITLES[route]}</b>\n\nПоказаны {offset + 1}–{end} из {len(found)}."
-        if route == LIS_STEAM:
-            text += "\nДеньги от продажи останутся на балансе Steam, вывести их нельзя."
-        else:
-            text += ("\nВсе окупаются за полный круг: небольшой минус здесь перекрывает "
-                     "обратная сделка.")
-            if not self.fee_known:
-                text += "\n\n⚠️ Комиссия LIS – предположение. Укажи её в «Настройках»."
-        age = self.prices().steam_age
-        if age > STALE_HOURS:
-            text += f"\n\n⚠️ Цены Steam устарели на {age:.0f} ч. Обязательно сверяй."
+        text = f"<b>{TITLES[route]}</b>\n\nПоказаны {offset + 1}–{end} из {len(found)}.\n{free}"
+        if route == MARKET_STEAM:
+            text += "\n\nДеньги от продажи останутся на балансе Steam, вывести их нельзя."
+        text += "\n\n" + self.stale_note() if self.stale_note() else ""
         more = [[{"text": "➡️ Ещё", "callback_data": f"more:{end}:{route}"}]]
         return text, more if end < len(found) else []
 
     def buy(self, signal_id):
         s = self.journal.signal(signal_id)
-        if not s or s.route != LIS_STEAM or not self.lis:
+        if not s or s.route != MARKET_STEAM or not self.market:
             return "Сигнал не найден."
-        item = self.lis.cheapest(s.name)
-        if not item or item["price"] > s.buy:
+        price = self.market.cheapest(s.name)
+        if not price or price > s.buy:
             return f"{escape(s.name)}: по ${s.buy:.2f} уже нет."
-        price = item["price"]
-        if price > self.cfg.max_price:
-            return "Цена выше MAX_PRICE."
         if self.journal.spent_today() + price > self.cfg.daily_limit:
             return f"Дневной лимит ${self.cfg.daily_limit:.2f} исчерпан."
         if not self.cfg.live_buy:
@@ -338,50 +448,56 @@ class Bot:
         if deal is None:
             return "По этому сигналу покупка уже была."
         try:
-            self.lis.buy(item["id"], price, custom_id)
-        except LisError as e:
+            self.market.buy(s.name, price, custom_id)
+        except MarketError as e:
             self.journal.set_status(deal, "cancelled")
-            return f"LIS отказал: {escape(str(e))}"
-        except LisUnknown as e:
+            return f"Market.CSGO отказал: {escape(str(e))}"
+        except MarketUnknown as e:
             return (f"Сделка №{deal}: ответ не получен ({e}). Повторно не покупаю, "
                     "проверь через /deals.")
         self.journal.set_status(deal, "open")
-        return (f"Сделка №{deal}: куплено {escape(s.name)} за ${price:.2f}. Прими обмен в Steam; "
+        return (f"Сделка №{deal}: куплено {escape(s.name)} за ${price:.2f}. Прими обмен в Steam, "
                 "продать можно после 7 дней защиты обмена.")
 
     def deals(self):
-        lines, total = [], 0
+        lines, worth = [], 0
         try:
             prices = self.prices()
         except (requests.RequestException, ValueError):
             prices = None
         for d in self.journal.active():
-            total += d["qty"] * d["buy"]
+            net = prices and current_net(d["route"], d["name"], prices, self.cfg)
+            worth += d["qty"] * (net or d["buy"])
             days = math.ceil(LOCK_DAYS - d["age"])
             note = f"\n    🔒 ещё примерно {days} дн." if days > 0 else "\n    🔓 можно продавать"
             if prices:
                 note += "\n    " + self.value(d, prices).replace("\n", "\n    ")
-            if d["custom_id"] and self.lis:
+            if d["custom_id"] and self.market:
                 try:
-                    purchase = self.lis.purchase(d["custom_id"])
-                except (LisError, LisUnknown):
-                    note += "\n    статус LIS недоступен"
+                    purchase = self.market.purchase(d["custom_id"])
+                except (MarketError, MarketUnknown) as e:
+                    note += f"\n    статус покупки неизвестен: {escape(str(e))}"
                 else:
-                    if purchase is None:
-                        note += "\n    LIS не видит покупку, проверь в профиле"
-                    else:
-                        skin = purchase["skins"][0]
-                        returned = skin.get("return_reason")
-                        self.journal.set_status(d["id"], "cancelled" if returned else "open")
-                        status = "возврат: " + returned if returned else skin["status"]
-                        note += f"\n    {escape(status)}"
+                    failed = str(purchase["stage"]) == "5"
+                    self.journal.set_status(d["id"], "cancelled" if failed else "open")
+                    note += "\n    " + {"1": "ждём обмен от продавца", "2": "скин передан",
+                                        "5": "покупка отменена, деньги вернутся на Market.CSGO",
+                                        }.get(str(purchase["stage"]), "статус неизвестен")
             where = PLACES[d["route"]][0]
             lines.append(f"<b>№{d['id']}  {escape(d['name'])}</b>\n"
                          f"    {d['qty']} шт. по ${d['buy']:.2f} {where}, "
                          f"всего ${d['qty'] * d['buy']:.2f}{note}")
+        steam, market = self.money()
+        names = [d["name"] for d in self.journal.active()]
+        self.send_photo(render_total(
+            "Мои деньги", f"${steam + market + worth:.2f}",
+            "скины посчитаны по сегодняшним ценам" if lines else "всё свободно, скинов пока нет",
+            (("Свободно в Steam", f"${steam:.2f}", WHITE),
+             ("Свободно на Market.CSGO", f"${market:.2f}", WHITE),
+             ("В скинах", f"${worth:.2f}", GOLD if worth else MUTED)), names), "", [])
         if not lines:
-            return "Открытых сделок нет."
-        text = f"<b>Открытые сделки</b>\nВложено: <b>${total:.2f}</b>\n\n"
+            return "Открытых сделок нет. Нажми «💎 План», покажу, что купить."
+        text = "<b>Открытые сделки</b>\n\n"
         for n, line in enumerate(lines):
             if len(text) + len(line) > 3800:  # Telegram allows 4096 characters
                 return text + f"…и ещё {len(lines) - n}"
@@ -389,12 +505,21 @@ class Bot:
         return text.rstrip()
 
     def stats(self):
+        check = [[{"text": "🧪 Проверить старые сигналы", "callback_data": "report:7"}]]
         rows = self.journal.stats()
-        return "\n\n".join(
-            f"<b>{TITLES[r['route']]}</b>\n\n"
-            f"<b>{money(r['sell'] - r['buy'])}</b>  ({percent(r['sell'] / r['buy'] - 1)})\n"
-            f"Продано: {r['n']} шт.\nПотрачено: ${r['buy']:.2f}\nПолучено: ${r['sell']:.2f}"
-            for r in rows) or "Закрытых сделок ещё нет."
+        if not rows:
+            return ("<b>Закрытых сделок ещё нет</b>\n\nПока можно проверить, были бы в плюсе мои "
+                    "старые сигналы.", check)
+        profit = sum(r["sell"] - r["buy"] for r in rows)
+        spent = sum(r["buy"] for r in rows)
+        lines = [("Steam → Market" if r["route"] == STEAM_MARKET else "Market → Steam",
+                  money(r["sell"] - r["buy"]), GOLD if r["sell"] >= r["buy"] else RED) for r in rows]
+        lines += [("Потрачено", f"${spent:.2f}", WHITE),
+                  ("Получено", f"${spent + profit:.2f}", WHITE)]
+        sold = plural(sum(r["n"] for r in rows), "скин продан", "скина продано", "скинов продано")
+        self.send_photo(render_total("Прибыль", money(profit), f"{percent(profit / spent)}, {sold}",
+                                     lines, good=profit >= 0), "", [])
+        return "Учтены только закрытые сделки.", check
 
     def report(self, days):
         """Paper trading: value past signals at today's prices."""
@@ -428,8 +553,8 @@ class Bot:
             return "Сейчас цены нет"
         text = (f"Сейчас {PLACES[d['route']][1]} ≈ ${net:.2f} за шт. "
                 f"({money((net - d['buy']) * d['qty'])})")
-        back = current_net(LIS_STEAM, d["name"], prices, self.cfg)
-        if d["route"] == STEAM_LIS and back and back > net:
+        back = current_net(MARKET_STEAM, d["name"], prices, self.cfg)
+        if d["route"] == STEAM_MARKET and back and back > net:
             text += f"\nОбратно в Steam ≈ ${back:.2f} за шт. на баланс"
         return text
 
@@ -439,26 +564,149 @@ class Bot:
                       f"{d['qty']} шт., куплено по ${d['buy']:.2f}\n\n"
                       f"{self.value(d, self.prices())}\n\n"
                       "Блокировка должна была закончиться, проверь инвентарь Steam.",
-                      [[{"text": f"💵 Продал №{d['id']}", "callback_data": f"sold:{d['id']}"}]])
+                      [self.deal_buttons(d)])
             self.journal.set_reminded(d["id"])
 
+    def deal_buttons(self, d):
+        row = [{"text": f"💵 Продал №{d['id']}", "callback_data": f"sold:{d['id']}"}]
+        if self.market and d["route"] == STEAM_MARKET:
+            row.insert(0, {"text": f"🏷 Выставить №{d['id']}", "callback_data": f"list:{d['id']}"})
+        return row
+
+    def propose(self, deal_id):
+        """Suggests a price for listing the skins of a deal."""
+        d = self.journal.open_deal(deal_id)
+        if not d:
+            return "Эта сделка уже закрыта."
+        if not self.market:
+            return NO_KEY
+        ready = self.market.inventory(d["name"])
+        if not ready:
+            self.market.update_inventory()
+            return ("Market.CSGO пока не видит этот скин в инвентаре. Я попросил его обновить, "
+                    "нажми ещё раз через минуту.\n\nЕсли не поможет: скин ещё под блокировкой, "
+                    "уже выставлен или инвентарь Steam скрыт.")
+        ask = self.market.cheapest(d["name"])
+        if not ask:
+            return "Сейчас этот скин никто не продаёт, сравнить цену не с чем. Выставь его на сайте."
+        price = max(round(ask - 0.01, 2), 0.01)
+        net = price * (1 - self.cfg.market_fee)
+        self.waiting = ("list", deal_id)
+        return (f"<b>{escape(d['name'])}</b>\n\nВыставлю: {min(len(ready), d['qty'])} шт.\n"
+                f"Самый дешёвый сейчас: ${ask:.2f}\n"
+                f"Предлагаю цену: <b>${price:.2f}</b>\n"
+                f"На руки ≈ ${net:.2f} за шт. ({money(net - d['buy'])})\n\n"
+                "Нажми кнопку или отправь свою цену числом.",
+                [[{"text": f"Выставить по ${price:.2f}",
+                   "callback_data": f"put:{deal_id}:{round(price * 1000)}"}]])
+
+    def put_on_sale(self, deal_id, price):
+        d = self.journal.open_deal(deal_id)
+        if not d:
+            return "Эта сделка уже закрыта."
+        ask = self.market.cheapest(d["name"])
+        if price <= 0 or ask and price < ask * 0.7:
+            return (f"Не выставил: ${price:.2f} намного дешевле рынка (${ask or 0:.2f}). "
+                    "Похоже на опечатку.")
+        done, problem = 0, ""
+        for asset in self.market.inventory(d["name"])[:d["qty"]]:
+            try:
+                self.market.sell(asset, price)
+                done += 1
+            except (MarketError, MarketUnknown) as e:
+                problem = f"\n\n⚠️ Не всё получилось: {escape(str(e))}. Проверь «На продаже»."
+                break
+        return (f"<b>Выставлено: {done} шт. по ${price:.2f}</b>\n{escape(d['name'])}{problem}\n\n"
+                "Покупатели видят скин, пока продажи на Market.CSGO включены. "
+                "Когда его купят, я напишу.")
+
+    def selling(self):
+        """Skins on sale, with a button where somebody asks less."""
+        if not self.market:
+            return NO_KEY
+        items, health = self.market.listed(), self.market.health()
+        asks, lines, rows = self.prices().market, [], []
+        mine, paid = {}, {d["name"]: d["buy"] for d in self.journal.active()}
+        for item in items:  # never undercut yourself
+            name = item["market_hash_name"]
+            mine[name] = min(item["price"], mine.get(name, item["price"]))
+        for item in items:
+            name, price = item["market_hash_name"], item["price"]
+            if str(item["status"]) == "2":
+                lines.insert(0, f"⚡️ <b>{escape(name)}</b>\n    " + (
+                    "передан, деньги придут после проверки" if item.get("settlement")
+                    else "продан, отправь обмен"))
+            elif str(item["status"]) == "1":
+                line = f"<b>{escape(name)}</b>\n    ${price:.2f}"
+                ask = asks.get(name, (None, 0))[0]
+                if ask and ask < mine[name] - 0.001 and len(rows) < 10:
+                    new = max(round(ask - 0.01, 2), 0.01)
+                    line += f"\n    есть дешевле: ${ask:.2f}"
+                    if name in paid:
+                        net = new * (1 - self.cfg.market_fee)
+                        line += f"\n    за ${new:.2f} получишь ${net:.2f}, покупал по ${paid[name]:.2f}"
+                    rows.append([{"text": f"${price:.2f} → ${new:.2f}  {split_name(name)[1]}"[:60],
+                                  "callback_data": f"cut:{item['item_id']}:{round(new * 1000)}"}])
+                lines.append(line)
+        text = "<b>На продаже</b>\n\n" + ("\n\n".join(lines[:30]) or "Пока ничего не выставлено.")
+        for key, warning in (
+            ("site_online", "Продажи выключены, покупатели не видят твои скины. "
+                            "Включи их на сайте или в приложении Market.CSGO."),
+            ("user_token", "На Market.CSGO не указана ссылка на обмен."),
+            ("site_notmpban", "Market.CSGO временно отключил продажи: был непереданный скин."),
+        ):
+            if health.get(key) is False:
+                text += f"\n\n⚠️ {warning}"
+        return text, rows
+
+    def check_sales(self):
+        """Tells about sold skins; the trade has to be sent in time."""
+        if not self.market:
+            return
+        for item in self.market.listed():
+            if str(item["status"]) != "2" or item.get("settlement"):
+                continue  # not sold, or the buyer already has the skin
+            left, event = item.get("left"), f"sold:{item['item_id']}"
+            late = isinstance(left, (int, float)) and 0 < left < 1800
+            if late:
+                event = f"late:{item['item_id']}"
+            if self.journal.told(event):
+                continue
+            deal = next((d for d in self.journal.active() if d["status"] == "open"
+                         and d["route"] == STEAM_MARKET and d["name"] == item["market_hash_name"]), None)
+            net = item["price"] * (1 - self.cfg.market_fee)
+            rows = [[{"text": "📤 Открыть Market.CSGO", "url": SITE}]]
+            if deal:
+                rows.append([{"text": "✅ Обмен прошёл, записать продажу", "callback_data":
+                              f"done:{deal['id']}:{round(net * 1000)}:{item['item_id']}"}])
+            text = ("⏰ <b>Скоро отменят! Отправь обмен</b>" if late else
+                    "⚡️ <b>Скин купили, отправь обмен</b>") + f"\n{escape(item['market_hash_name'])}\n\n"
+            if left:
+                text += f"Осталось: <b>{left / 60:.0f} мин.</b>\n"
+            text += ("Открой Market.CSGO, передай скин покупателю и подтверди обмен в приложении "
+                     "Steam.\n\n<blockquote>Не успеешь – продажу отменят и начислят штраф.\n"
+                     "Перед подтверждением сверь, что отдаёшь только этот скин.</blockquote>")
+            self.send_photo(render_sold(item["market_hash_name"], item["price"], net,
+                                        deal and deal["buy"]), text, rows)
+            self.journal.set_told(event)
+
     def settings(self):
-        fee = f"{self.cfg.lis_sell_fee:.0%}"
-        if not self.fee_known:
-            fee += " (предположение, укажи свою)"
-        routes = self.cfg.routes.split(",")
-        rows = [[{"text": "💸 Комиссия LIS", "callback_data": "set:fee"}],
-                [{"text": "💰 Макс. цена", "callback_data": "set:max"},
+        steam, market = self.money()
+        rows = [[{"text": "💰 Баланс Steam", "callback_data": "set:steam"},
+                 {"text": "💰 Баланс Market", "callback_data": "set:market"}],
+                [{"text": "💸 Комиссия", "callback_data": "set:fee"},
                  {"text": "📈 Мин. плюс", "callback_data": "set:roi"}]]
-        for route, label in ((STEAM_LIS, "Steam → LIS"), (LIS_STEAM, "LIS → Steam")):
-            rows.append([{"text": f"{'🔔' if route in routes else '🔕'} {label}",
-                          "callback_data": f"set:{route}"}])
+        rows.append([{"text": f"{'🔔' if route in self.cfg.routes else '🔕'} {label}",
+                      "callback_data": f"set:{route}"} for route, label in (
+            (STEAM_MARKET, "Steam → Market"), (MARKET_STEAM, "Market → Steam"))])
         hidden = len(self.journal.hidden())
         if hidden:
             rows.append([{"text": f"👁 Вернуть скрытые ({hidden})", "callback_data": "set:unhide"}])
-        return (f"<b>Настройки</b>\n\nКомиссия LIS: <b>{fee}</b>\n"
-                f"Скины не дороже: <b>${self.cfg.max_price:.2f}</b>\n"
+        return (f"<b>Настройки</b>\n\nСвободно в Steam: <b>${steam:.2f}</b>\n"
+                f"Свободно на Market.CSGO: <b>${market:.2f}</b>\n"
+                f"Комиссия Market.CSGO: <b>{self.cfg.market_fee:.1%}</b>\n"
                 f"Минимальный плюс: <b>{self.cfg.min_roi:.0%}</b>\n\n"
+                "Баланс сам меняется, когда ты нажимаешь «Купил» и «Продал».\n"
                 "🔔 – новые сделки приходят сами, 🔕 – только по кнопке.", rows)
 
     def change(self, key):
@@ -479,7 +727,6 @@ class Bot:
     def load_settings(self):
         """Values set in the chat win over environment variables."""
         saved = self.journal.settings()
-        self.fee_known = "lis_sell_fee" in saved
         for key, value in saved.items():
             if hasattr(self.cfg, key):
                 setattr(self.cfg, key, type(getattr(self.cfg, key))(value))
@@ -516,20 +763,21 @@ class Bot:
         action, target = self.waiting
         if action == "sold":
             reply = self.sell(target, text)
-        elif action == "fee":
-            low, high = sorted(numbers(text))
-            if low <= 0:
-                raise ValueError
-            self.save("lis_sell_fee", round(1 - low / high, 4))
-            self.waiting = None
-            self.send(f"Записал: комиссия LIS <b>{self.cfg.lis_sell_fee:.0%}</b>. Считаю круги…")
-            return self.circle()
-        elif action in ("max", "roi"):
+        elif action in QUESTIONS:
             number, = numbers(text)
-            if not 0 < number <= (10000 if action == "max" else 50):
+            low, high = {"fee": (0, 49), "roi": (0.1, 50)}.get(action, (0, 100000))
+            if not low <= number <= high:
                 raise ValueError
-            self.save(*(("max_price", number) if action == "max" else ("min_roi", number / 100)))
+            key = {"fee": "market_fee", "roi": "min_roi"}.get(action)
+            if key:
+                self.save(key, number / 100)
+            else:
+                self.journal.set_setting(f"{action}_money_at", self.journal.now())
+                self.save(f"{action}_money", number)
             reply = self.settings()
+        elif action == "list":
+            price, = numbers(text)
+            reply = self.put_on_sale(target, price)
         else:
             s = self.journal.signal(target)
             reply = self.add(s.route, s.name, *qty_and_price(text))
@@ -556,15 +804,15 @@ class Bot:
             return self.report(target)
         if action == "took":
             s = self.journal.signal(target)
-            if not s:
-                return "Сигнал не найден. Запусти поиск ещё раз."
+            if not s or s.route not in TITLES:
+                return "Это старая карточка. Запусти поиск ещё раз."
             self.waiting = ("took", target)
             return (f"<b>{escape(s.name)}</b>\n\n"
                     "Отправь <b>количество и цену за штуку</b> через пробел:\n"
-                    f"<code>3 {s.buy:.2f}</code>\n\n"
+                    f"<code>{qty or 1} {s.buy:.2f}</code>\n\n"
                     f"Если взял по ${s.buy:.2f}, просто выбери количество:",
                     [[{"text": f"{n} шт.", "callback_data": f"same:{target}:{n}"}
-                      for n in (1, 2, 3, 5, 10)]])
+                      for n in sorted({1, 2, 3, 5, int(qty or 1)})]])
         if action == "same":
             # Only while the question is open, so a second tap can't add a duplicate.
             if self.waiting != ("took", target):
@@ -581,6 +829,25 @@ class Bot:
             return (head + f"В наличии: {d['qty']} шт.\n"
                     "Отправь <b>сколько продал и сколько пришло за штуку</b> через пробел:\n"
                     f"<code>{d['qty']} 4.20</code>")
+        if action == "list":
+            return self.propose(target)
+        if action == "put":
+            # Only while the question is open, so a second tap can't list more skins.
+            if self.waiting != ("list", target):
+                return "Уже выставлено или предложение устарело. Смотри «На продаже»."
+            return self.answer(str(int(qty) / 1000))
+        if action == "done":
+            net, _, item_id = qty.partition(":")
+            if self.journal.told(f"done:{item_id}"):
+                return "Эта продажа уже записана."
+            reply = self.sell(target, f"1 {int(net) / 1000:.2f}")
+            self.journal.set_told(f"done:{item_id}")
+            return reply
+        if action == "cut":
+            if not self.market:
+                return NO_KEY
+            self.market.set_price(target, int(qty) / 1000)
+            return f"Новая цена: <b>${int(qty) / 1000:.2f}</b>"
         if action == "undo":
             if not self.journal.open_deal(target):
                 return "Эта сделка уже закрыта."
@@ -591,19 +858,27 @@ class Bot:
     def command(self, text):
         """Text message. Returns text, or (text, button rows)."""
         text = text.strip()
-        if self.waiting and not text.startswith("/") and text not in PANEL:
+        if self.waiting and not text.startswith("/") and text not in PANEL | OLD:
             try:
                 return self.answer(text)
             except ValueError:
                 if self.waiting[0] in QUESTIONS:
                     return "Не понял.\n\n" + QUESTIONS[self.waiting[0]]
+                if self.waiting[0] == "list":
+                    return "Не понял. Отправь одну цену числом, например <code>4.20</code>"
                 return ("Не понял. Отправь количество и цену за штуку через пробел, "
                         "например <code>3 1.63</code>")
         self.waiting = None
-        cmd, _, rest = PANEL.get(text, text).partition(" ")
+        text = PANEL.get(text) or OLD.get(text, text)
+        cmd, _, rest = text.partition(" ")
         cmd = cmd.split("@")[0]
         try:
-            if cmd in ("/steam_lis", "/lis_steam"):
+            if cmd == "/plan":
+                return self.send_plan()
+            if cmd == "/start" and COVER.exists():
+                self.send_photo(COVER.read_bytes(), HELP, [])
+                return None
+            if cmd in ("/steam_market", "/market_steam"):
                 return self.search(cmd[1:])
             if cmd == "/report":
                 if not rest:
@@ -617,8 +892,7 @@ class Bot:
             if cmd == "/deals":
                 listing = self.deals()
                 return listing, [
-                    [{"text": f"💵 Продал №{d['id']}", "callback_data": f"sold:{d['id']}"}]
-                    for d in self.journal.active() if d["status"] == "open"]
+                    self.deal_buttons(d) for d in self.journal.active() if d["status"] == "open"]
             if cmd == "/circle":
                 return self.circle()
             if cmd == "/settings":
@@ -626,7 +900,13 @@ class Bot:
             if cmd == "/stats":
                 return self.stats()
             if cmd == "/balance":
-                return f"${self.lis.balance():.2f}" if self.lis else "LIS_API_KEY не задан."
+                if not self.market:
+                    return NO_KEY
+                money_now, held, currency = self.market.balance()
+                return (f"<b>Market.CSGO</b>\n\nДоступно: <b>${money_now:.2f}</b>\n"
+                        f"Ждёт завершения обменов: ${held:.2f}\nВалюта на сайте: {currency}")
+            if cmd == "/selling":
+                return self.selling()
             if cmd == "/add":
                 route, price, name = rest.split(maxsplit=2)
                 return self.add(route, name, 1, numbers(price)[0])
@@ -635,8 +915,8 @@ class Bot:
                 return self.sell(int(deal_id), text)
         except (ValueError, IndexError):
             return "Не понял команду.\n\n" + HELP
-        except (LisError, LisUnknown) as e:
-            return f"Ошибка LIS: {escape(str(e))}"
+        except (MarketError, MarketUnknown) as e:
+            return f"Ошибка Market.CSGO: {escape(str(e))}"
         return HELP
 
     def handle(self, update):
@@ -657,8 +937,8 @@ class Bot:
                 pass  # the tap is too old to acknowledge, but still valid
         try:
             reply = self.press(query["data"]) if query else self.command(message.get("text", ""))
-        except (LisError, LisUnknown) as e:
-            reply = f"Ошибка LIS: {escape(str(e))}"
+        except (MarketError, MarketUnknown) as e:
+            reply = f"Ошибка Market.CSGO: {escape(str(e))}"
         except requests.RequestException:
             reply = "Не удалось получить цены. Попробуй через пару минут."
         except ConnectionError:
@@ -671,16 +951,26 @@ class Bot:
         elif reply:
             self.send(reply)
 
+    @staticmethod
+    def attempt(job):
+        """A failed job must not stop the others; it runs again next time."""
+        try:
+            job()
+        except Exception as e:
+            print(f"{job.__name__}:", type(e).__name__, e, flush=True)
+
     def run(self, interval):
         self.setup()
-        offset, next_scan = 0, 0
+        offset, next_scan, next_sales = 0, 0, 0
         while True:
             try:
+                if self.chat_id and time.time() >= next_sales:
+                    next_sales = time.time() + SALES_CHECK
+                    self.attempt(self.check_sales)
                 if self.chat_id and time.time() >= next_scan:
                     next_scan = time.time() + interval
-                    self.remind()
-                    self.notify_circle()
-                    self.notify()
+                    for job in (self.remind, self.notify_plan, self.notify_undercut, self.notify):
+                        self.attempt(job)
                 for update in self.tg("getUpdates", offset=offset, timeout=50):
                     offset = update["update_id"] + 1
                     self.handle(update)
@@ -692,12 +982,12 @@ class Bot:
 def main():
     load_dotenv()
     env = os.environ
-    key = env.get("LIS_API_KEY")
-    lis = key and LisClient(key, env.get("STEAM_PARTNER", ""), env.get("STEAM_TRADE_TOKEN", ""))
+    key = env.get("MARKET_API_KEY", "").strip()
+    market = MarketClient(key) if key else None
     # Railway sets RAILWAY_VOLUME_MOUNT_PATH when a volume is attached.
     db = env.get("ARB_DB") or os.path.join(
         env.get("RAILWAY_VOLUME_MOUNT_PATH", ""), "skin_arbitrage.db")
-    Bot(Config.from_env(), Journal(db), lis,
+    Bot(Config.from_env(), Journal(db), market,
         env["TELEGRAM_BOT_TOKEN"].strip(), env.get("TELEGRAM_CHAT_ID", "").strip(),
         ).run(int(env.get("SCAN_INTERVAL", 1800)))
 

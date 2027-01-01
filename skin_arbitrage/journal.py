@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS deals (
     qty INTEGER NOT NULL DEFAULT 1, reminded INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS hidden (name TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS told (event TEXT PRIMARY KEY);
 """
 
 
@@ -26,6 +27,12 @@ class Journal:
         for name, default in (("qty", 1), ("reminded", 0)):  # databases of older versions
             if name not in columns:
                 self._run(f"ALTER TABLE deals ADD COLUMN {name} INTEGER NOT NULL DEFAULT {default}")
+
+        # LIS-SKINS was replaced by Market.CSGO. Old signals keep their route,
+        # so they are not valued at the prices of another site.
+        for table, column in (("deals", "route"), ("settings", "value")):
+            self._run(f"UPDATE {table} SET {column} = replace(replace({column}, "
+                      "'steam_lis', 'steam_market'), 'lis_steam', 'market_steam')")
 
     def _run(self, sql, *args):
         with self.db:
@@ -108,6 +115,26 @@ class Journal:
 
     def hidden(self):
         return {r["name"] for r in self._run("SELECT name FROM hidden")}
+
+    def money(self, base, since, buys, sales):
+        """`base` dollars at the moment `since`, minus purchases on the route
+        `buys`, plus sales on the route `sales`."""
+        spent = self._run(
+            "SELECT COALESCE(SUM(buy * qty),0) FROM deals WHERE route=? AND created>=? "
+            "AND status IN ('open','pending','closed')", buys, since).fetchone()[0]
+        earned = self._run(
+            "SELECT COALESCE(SUM(sell_net * qty),0) FROM deals WHERE route=? AND closed>=? "
+            "AND status='closed'", sales, since).fetchone()[0]
+        return max(0, round(base - spent + earned, 2))
+
+    def now(self):
+        return self._run("SELECT CURRENT_TIMESTAMP").fetchone()[0]
+
+    def told(self, event):
+        return self._run("SELECT 1 FROM told WHERE event=?", event).fetchone() is not None
+
+    def set_told(self, event):
+        self._run("INSERT OR IGNORE INTO told VALUES (?)", event)
 
     def spent_today(self):
         """Automatic purchases in the last 24h, unconfirmed ones included."""
