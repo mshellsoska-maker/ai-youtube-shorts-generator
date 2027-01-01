@@ -110,18 +110,14 @@ class DesignTest(unittest.TestCase):
             png = render(Signal(STEAM_LIS, name, 1234.56, 1500, 30), (None, GOLD))
             self.assertTrue(png.startswith(b"\x89PNG"))
 
-    def test_caption_add_line_works_as_command(self):
-        bot = make(None)
-        text = bot.caption(Signal(STEAM_LIS, "MP7 | Gunsmoke (Well-Worn)", 1.63, 2.25, 74), False)
+    def test_caption_shows_price_limit(self):
+        text = make(None).caption(Signal(STEAM_LIS, "MP7 | Gunsmoke (Well-Worn)", 1.63, 2.25, 74))
         self.assertIn("До <b>$2.14</b>", text)
-        command = text.split("<code>")[1].split("</code>")[0]
-        self.assertIn("записана", bot.command(command))
-        self.assertEqual(bot.journal.active()[0]["buy"], 1.63)
 
     def test_names_are_escaped(self):
         bot = make(None)
         bot.command("/add steam_lis 1 <b>&")
-        self.assertIn("&lt;b&gt;&amp;", bot.command("/deals"))
+        self.assertIn("&lt;b&gt;&amp;", bot.command("/deals")[0])
 
 
 class ChatTest(unittest.TestCase):
@@ -138,14 +134,44 @@ class ChatTest(unittest.TestCase):
         bot = make(None)
         for name, buy in (("A", 5), ("A", 1), ("B", 10), ("Gone", 3)):
             bot.journal.add_signal(Signal(STEAM_LIS, name, buy, 0, 50))
-        self.assertIn("пока нет", bot.command("/report"))
+        self.assertIn("пока нет", bot.command("/report 7"))
         bot.journal._run("UPDATE signals SET created = datetime('now', '-8 days') WHERE route=?",
                          STEAM_LIS)
         bot.prices = lambda: ([{"name": n, "price": 10} for n in "AB"], {})
-        text = bot.command("/report")
+        text = bot.press("report:7")
         for part in ("дн.: 3", "1 из 2", "+$1.00", "Без цены сейчас: 1"):
             self.assertIn(part, text)
         self.assertIn("Не понял", bot.command("/report x"))
+
+    def test_whole_deal_with_buttons(self):
+        bot = make(None)
+        bot.press("took:1")
+        self.assertIn("Нужно число", bot.command("дорого"))
+        self.assertIn("$9.50", bot.command("9,5"))
+        text, rows = bot.command("📂 Мои сделки")
+        self.assertEqual(rows[0][0]["callback_data"], "sold:1")
+        bot.press("sold:1")
+        self.assertIn("+$1.50", bot.command("11"))
+        self.assertEqual(bot.command("/deals")[1], [])
+
+    def test_same_price_button_records_once(self):
+        bot = make(None)
+        bot.press("took:1")
+        self.assertIn("записана", bot.press("same:1"))
+        self.assertIn("Уже", bot.press("same:1"))
+        self.assertEqual(len(bot.journal.active()), 1)
+
+    def test_panel_button_cancels_question(self):
+        bot = make(None)
+        bot.press("took:1")
+        self.assertIn("Закрытых", bot.command("📊 Прибыль"))
+        self.assertIn("кнопками", bot.command("5"))
+        self.assertEqual(bot.journal.active(), [])
+
+    def test_panel_is_sent_with_text(self):
+        bot = make(None)
+        bot.send("hi")
+        self.assertIn("🔍 Найти сделки", bot.calls[0][1]["reply_markup"]["keyboard"][0])
 
     def test_strangers_ignored(self):
         bot = make(None)

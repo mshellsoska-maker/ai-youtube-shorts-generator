@@ -26,20 +26,28 @@ COMMANDS = {
     "balance": "Баланс LIS-SKINS",
     "help": "Все команды",
 }
-HELP = """<b>Команды</b>
+PANEL = {  # buttons at the bottom of the chat
+    "🔍 Найти сделки": "/scan",
+    "📂 Мои сделки": "/deals",
+    "📊 Прибыль": "/stats",
+    "🧪 Проверка": "/report",
+}
+HELP = """<b>Всё управление – кнопками внизу</b>
 
-/scan – найти сделки сейчас
-/deals – открытые сделки
-/stats – моя прибыль
-/report – что стало с сигналами через 7 дней
-/balance – баланс LIS-SKINS
+🔍 <b>Найти сделки</b> – что выгодно сейчас
+📂 <b>Мои сделки</b> – что куплено, там же кнопка «Продал»
+📊 <b>Прибыль</b> – сколько заработано
+🧪 <b>Проверка</b> – были бы старые сигналы в плюсе
 
-<b>Записать покупку</b>
-<code>/add steam_lis 3.26 название скина</code>
+Купил скин? Нажми «Купил» под его карточкой."""
 
-<b>Закрыть сделку</b>
-<code>/sold 1 4.00</code>
-Номер сделки и сколько пришло на руки."""
+
+def amount(text):
+    """A dollar amount typed by the user: '4', '4.20', '4,20', '$4.20'."""
+    value = float(text.strip().lstrip("$").replace(",", "."))
+    if not 0 <= value < 1e6:
+        raise ValueError
+    return value
 
 
 def money(value):
@@ -77,6 +85,7 @@ class Config:
 class Bot:
     def __init__(self, cfg, journal, lis, token, chat_id, scanner=scan, prices=load_prices):
         self.cfg, self.journal, self.lis = cfg, journal, lis
+        self.waiting = None  # ("took", signal id) or ("sold", deal id)
         self.scanner, self.prices = scanner, prices
         self.api, self.chat_id = f"https://api.telegram.org/bot{token}/", str(chat_id)
 
@@ -94,11 +103,12 @@ class Bot:
 
     def send(self, text, buttons=None):
         params = {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML"}
-        if buttons:
-            params["reply_markup"] = {"inline_keyboard": [buttons]}
+        params["reply_markup"] = {"inline_keyboard": buttons} if buttons else {
+            "keyboard": [list(PANEL)[:2], list(PANEL)[2:]],
+            "resize_keyboard": True, "is_persistent": True}
         self.tg("sendMessage", **params)
 
-    def caption(self, s, can_buy_here):
+    def caption(self, s):
         # Above this price the deal drops below MIN_ROI.
         limit = s.sell_net / (1 + self.cfg.min_roi)
         buy_at, sell_at = ("Steam", "LIS") if s.route == STEAM_LIS else ("LIS", "Steam")
@@ -112,15 +122,11 @@ class Bot:
             f"<blockquote>✅ До <b>${limit:.2f}</b> – можно брать\n"
             f"⛔️ Дороже – пропусти</blockquote>",
         ]
-        if not can_buy_here:
-            parts.append("Купил? Нажми на строку, поправь цену и отправь мне:\n"
-                         f"<code>/add {s.route} {s.buy:.2f} {escape(s.name)}</code>")
         return "\n\n".join(parts)
 
     def send_card(self, signal, buttons):
-        caption = self.caption(signal, can_buy_here=len(buttons) > 1)
         self.tg("sendPhoto", files={"photo": ("deal.png", render(signal), "image/png")},
-                chat_id=self.chat_id, caption=caption, parse_mode="HTML",
+                chat_id=self.chat_id, caption=self.caption(signal), parse_mode="HTML",
                 reply_markup=json.dumps({"inline_keyboard": [buttons]}))
 
     def setup(self):
@@ -150,6 +156,8 @@ class Bot:
                 if route == LIS_STEAM and self.lis:
                     buttons.append({"text": f"Купить ≤ ${s.buy:.2f}",
                                     "callback_data": f"buy:{signal_id}"})
+                else:
+                    buttons.append({"text": "✅ Купил", "callback_data": f"took:{signal_id}"})
                 self.send_card(s, buttons)
                 sent += 1
         return sent
@@ -245,39 +253,98 @@ class Bot:
             parts.append(text)
         return "\n\n".join(parts) + "\n\n<i>Это расчёт по ценам, не реальные продажи.</i>"
 
+    def close(self, deal_id, net):
+        d = self.journal.close(deal_id, net)
+        if not d:
+            return "Нет такой открытой сделки."
+        profit = d["sell_net"] - d["buy"]
+        return (f"<b>Сделка №{d['id']} закрыта</b>\n{escape(d['name'])}\n\n"
+                f"Куплено за ${d['buy']:.2f}, получено ${d['sell_net']:.2f}\n"
+                f"Итог: <b>{money(profit)}</b> ({percent(profit / d['buy'])})")
+
+    def add(self, route, name, price):
+        if route not in TITLES or price <= 0:
+            raise ValueError
+        deal = self.journal.add_deal(route, name, price)
+        return (f"<b>Сделка №{deal} записана</b>\n{escape(name)}\nКуплено за ${price:.2f}\n\n"
+                "Когда продашь, открой «Мои сделки» и нажми «Продал».")
+
+    def answer(self, text):
+        """The number the bot has just asked for."""
+        action, target = self.waiting
+        value = amount(text)
+        if action == "sold":
+            reply = self.close(target, value)
+        else:
+            s = self.journal.signal(target)
+            reply = self.add(s.route, s.name, value)
+        self.waiting = None
+        return reply
+
+    def press(self, data):
+        """Inline button. Returns text, or (text, button rows)."""
+        action, _, arg = data.partition(":")
+        target = int(arg)
+        if action == "buy":
+            return self.buy(target)
+        if action == "report":
+            return self.report(target)
+        if action == "took":
+            s = self.journal.signal(target)
+            if not s:
+                return "Сигнал не найден. Нажми «Найти сделки»."
+            self.waiting = ("took", target)
+            return (f"<b>{escape(s.name)}</b>\n\nЗа сколько купил? "
+                    "Нажми кнопку или отправь цену числом.",
+                    [[{"text": f"За ${s.buy:.2f}", "callback_data": f"same:{target}"}]])
+        if action == "same":
+            # Only while the question is open, so a second tap can't add a duplicate.
+            if self.waiting != ("took", target):
+                return "Уже записано. Смотри «Мои сделки»."
+            return self.answer(str(self.journal.signal(target).buy))
+        if action == "sold":
+            self.waiting = ("sold", target)
+            return f"<b>Сделка №{target}</b>\n\nСколько пришло на руки? Отправь число, например 4.20"
+        return HELP
+
     def command(self, text):
-        cmd, _, rest = text.strip().partition(" ")
+        """Text message. Returns text, (text, button rows), or None."""
+        text = text.strip()
+        if self.waiting and not text.startswith("/") and text not in PANEL:
+            try:
+                return self.answer(text)
+            except ValueError:
+                return "Нужно число в долларах, например 4.20"
+        self.waiting = None
+        cmd, _, rest = PANEL.get(text, text).partition(" ")
         cmd = cmd.split("@")[0]
         try:
             if cmd == "/scan":
                 return None if self.send_signals(only_new=False) else "Подходящих сделок нет."
             if cmd == "/report":
-                days = int(rest or 7)
+                if not rest:
+                    return ("За какой срок проверить сигналы?", [[
+                        {"text": label, "callback_data": f"report:{days}"}
+                        for label, days in (("1 день", 1), ("3 дня", 3), ("7 дней", 7))]])
+                days = int(rest)
                 if not 0 <= days <= 3650:
                     raise ValueError
                 return self.report(days)
             if cmd == "/deals":
-                return self.deals()
+                listing = self.deals()
+                return listing, [
+                    [{"text": f"💵 Продал №{d['id']}", "callback_data": f"sold:{d['id']}"}]
+                    for d in self.journal.active() if d["status"] == "open"]
             if cmd == "/stats":
                 return self.stats()
             if cmd == "/balance":
                 return f"${self.lis.balance():.2f}" if self.lis else "LIS_API_KEY не задан."
             if cmd == "/add":
                 route, price, name = rest.split(maxsplit=2)
-                if route not in TITLES or not 0 < float(price) < 1e6:
-                    raise ValueError
-                return f"Сделка №{self.journal.add_deal(route, name, float(price))} записана."
+                return self.add(route, name, amount(price))
             if cmd == "/sold":
                 deal_id, net = rest.split()
-                if not 0 <= float(net) < 1e6:
-                    raise ValueError
-                d = self.journal.close(int(deal_id), float(net))
-                if not d:
-                    return "Нет такой открытой сделки."
-                profit = d["sell_net"] - d["buy"]
-                return (f"<b>Сделка №{d['id']} закрыта</b>\n{escape(d['name'])}\n\n"
-                        f"Куплено за ${d['buy']:.2f}, получено ${d['sell_net']:.2f}\n"
-                        f"Итог: <b>{money(profit)}</b> ({percent(profit / d['buy'])})")
+                return self.close(int(deal_id), amount(net))
         except ValueError:
             return "Не понял команду.\n\n" + HELP
         except (LisError, LisUnknown) as e:
@@ -298,12 +365,14 @@ class Bot:
         if query:
             self.tg("answerCallbackQuery", callback_query_id=query["id"])
             try:
-                reply = self.buy(int(query["data"].removeprefix("buy:")))
+                reply = self.press(query["data"])
             except (LisError, LisUnknown) as e:
                 reply = f"Ошибка LIS: {escape(str(e))}"
         else:
             reply = self.command(message.get("text", ""))
-        if reply:
+        if isinstance(reply, tuple):
+            self.send(*reply)
+        elif reply:
             self.send(reply)
 
     def run(self, interval):
