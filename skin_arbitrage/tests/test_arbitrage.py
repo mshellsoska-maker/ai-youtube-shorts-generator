@@ -225,22 +225,22 @@ class ChatTest(unittest.TestCase):
     def test_search_each_way_with_paging(self):
         bot = make(None)
         bot.prices = lambda: prices(
-            {**{f"out{i}": 10 for i in range(7)}, **{f"in{i}": 10 for i in range(7)}},
-            {**{f"out{i}": 7 for i in range(7)}, **{f"in{i}": 15 for i in range(7)}})
+            {**{f"out{i:02}": 10 for i in range(12)}, **{f"in{i:02}": 10 for i in range(12)}},
+            {**{f"out{i:02}": 7 for i in range(12)}, **{f"in{i:02}": 15 for i in range(12)}})
         bot.send_card = lambda s, rows: cards.append((s.name, rows))
         cards = []
         text, rows = bot.command("🔵 LIS → Steam")
-        self.assertEqual([c[0] for c in cards], [f"in{i}" for i in range(5)])
+        self.assertEqual([c[0] for c in cards], [f"in{i:02}" for i in range(10)])
         self.assertEqual(cards[0][1][0][0]["text"], "Открыть на LIS")
-        self.assertIn("1–5 из 7", text)
+        self.assertIn("1–10 из 12", text)
         text, rows = bot.press(rows[0][0]["callback_data"])
-        self.assertEqual((len(cards), rows), (7, []))
-        self.assertIn("за полный круг: <b>7</b>", bot.command("🟡 Steam → LIS")[0])
-        self.assertEqual(cards[7][0], "out0")
-        self.assertEqual(cards[7][1][0][0]["text"], "Открыть в Steam")
+        self.assertEqual((len(cards), rows), (12, []))
+        self.assertIn("за полный круг: <b>12</b>", bot.command("🟡 Steam → LIS")[0])
+        self.assertEqual(cards[12][0], "out00")
+        self.assertEqual(cards[12][1][0][0]["text"], "Открыть в Steam")
         cards.clear()
-        bot.notify()  # five were shown already, LIS -> Steam is not in routes
-        self.assertEqual([c[0] for c in cards], ["out5", "out6"])
+        bot.notify()  # ten were shown already, LIS -> Steam is not in routes
+        self.assertEqual([c[0] for c in cards], ["out10", "out11"])
 
     def test_panel_is_sent_with_text(self):
         bot = make(None)
@@ -263,7 +263,8 @@ class ChatTest(unittest.TestCase):
         bot.prices = lambda: prices({"Out": 10, "Back": 10}, {"Out": 10, "Back": 13.8})
         # "Back" is a poor way out too (-34.8%), so the average way out is -22.4%.
         text, _ = bot.circle()
-        for part in ("−22.4%", "+20.0%", "<b>−6.9%</b>", "пара: +8.0%", "ниже <b>3%</b>"):
+        for part in ("Итог +8.0%", "$100 → $108.00", "−10.0%", "+20.0%", "<b>−6.9%</b>",
+                     "ниже <b>3%</b>"):
             self.assertIn(part, text)
         sent = []
         bot.send_card = lambda s, rows: sent.append((s.name, bot.caption(s)))
@@ -275,12 +276,18 @@ class ChatTest(unittest.TestCase):
         sent.clear()
         bot.notify()
         self.assertEqual([n for n, _ in sent], ["Back"])
+        bot.notify_circle()
+        self.assertFalse(hasattr(bot, "calls"))
+        bot.cfg.lis_sell_fee = 0.1
+        bot.notify_circle(), bot.notify_circle()
+        self.assertEqual(len(bot.calls), 1)
+        TestBot(Config(), bot.journal, None, "t", 1)  # the timestamp is not a setting
 
     def test_settings_from_chat_are_kept(self):
         bot = make(None)
         bot.press("set:fee")
         self.assertIn("две цены", bot.command("3.20"))
-        self.assertIn("<b>20%</b>", bot.command("3.20 4")[0])
+        self.assertIn("LIS <b>20%</b>", bot.command("3.20 4"))
         bot.press("set:max"), bot.command("12,5")
         bot.press("set:roi"), bot.command("8%")
         bot.press("set:lis_steam"), bot.press("set:steam_lis")
