@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 from .card import render
 from .journal import Journal
 from .lis import LisClient, LisError, LisUnknown
-from .market import LIS_STEAM, STEAM_LIS, current_net, load_prices, scan
+from .market import LIS_STEAM, STEAM_LIS, current_net, load_prices, scan, split_name
 
 TITLES = {
     LIS_STEAM: "LIS → Steam · плюс на кошелёк Steam",
@@ -98,12 +98,27 @@ class Bot:
             params["reply_markup"] = {"inline_keyboard": [buttons]}
         self.tg("sendMessage", **params)
 
-    def send_card(self, signal, buttons):
+    def caption(self, s, can_buy_here):
         # Above this price the deal drops below MIN_ROI.
-        limit = signal.sell_net / (1 + self.cfg.min_roi)
-        where = "Steam" if signal.route == STEAM_LIS else "LIS"
-        caption = (f"Бери в {where} не дороже <b>${limit:.2f}</b>\n"
-                   f"<code>{escape(signal.name)}</code>")
+        limit = s.sell_net / (1 + self.cfg.min_roi)
+        buy_at, sell_at = ("Steam", "LIS") if s.route == STEAM_LIS else ("LIS", "Steam")
+        weapon, finish, wear = split_name(s.name)
+        title = f"{weapon} | {finish}" if weapon else finish
+        parts = [
+            f"<b>{escape(title)}</b>" + (f"\n{escape(wear)}" if wear else ""),
+            f"🛒 Купить в {buy_at}:  <b>${s.buy:.2f}</b>\n"
+            f"💵 На руки с {sell_at}:  <b>${s.sell_net:.2f}</b>\n"
+            f"📈 Плюс по расчёту:  <b>{money(s.profit)}</b>  ({percent(s.roi)})",
+            f"<blockquote>✅ До <b>${limit:.2f}</b> – можно брать\n"
+            f"⛔️ Дороже – пропусти</blockquote>",
+        ]
+        if not can_buy_here:
+            parts.append("Купил? Нажми на строку, поправь цену и отправь мне:\n"
+                         f"<code>/add {s.route} {s.buy:.2f} {escape(s.name)}</code>")
+        return "\n\n".join(parts)
+
+    def send_card(self, signal, buttons):
+        caption = self.caption(signal, can_buy_here=len(buttons) > 1)
         self.tg("sendPhoto", files={"photo": ("deal.png", render(signal), "image/png")},
                 chat_id=self.chat_id, caption=caption, parse_mode="HTML",
                 reply_markup=json.dumps({"inline_keyboard": [buttons]}))

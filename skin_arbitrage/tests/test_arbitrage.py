@@ -110,6 +110,14 @@ class DesignTest(unittest.TestCase):
             png = render(Signal(STEAM_LIS, name, 1234.56, 1500, 30), (None, GOLD))
             self.assertTrue(png.startswith(b"\x89PNG"))
 
+    def test_caption_add_line_works_as_command(self):
+        bot = make(None)
+        text = bot.caption(Signal(STEAM_LIS, "MP7 | Gunsmoke (Well-Worn)", 1.63, 2.25, 74), False)
+        self.assertIn("До <b>$2.14</b>", text)
+        command = text.split("<code>")[1].split("</code>")[0]
+        self.assertIn("записана", bot.command(command))
+        self.assertEqual(bot.journal.active()[0]["buy"], 1.63)
+
     def test_names_are_escaped(self):
         bot = make(None)
         bot.command("/add steam_lis 1 <b>&")
