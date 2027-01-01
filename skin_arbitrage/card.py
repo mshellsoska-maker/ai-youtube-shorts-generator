@@ -7,13 +7,14 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .market import PLACES, split_name
 
-SKINS = ("https://raw.githubusercontent.com/ByMykel/CSGO-API/main/"
-         "public/api/en/skins_not_grouped.json")
+CATALOG = "https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/"
+FILES = ("skins_not_grouped", "stickers", "crates", "collectibles", "music_kits", "keychains")
 FONT = Path(__file__).parent / "assets" / "Manrope.ttf"
 
 W, H, PAD = 1200, 1000, 72
 BG, PANEL, LINE = (13, 14, 18), (23, 25, 31), (44, 47, 56)
 WHITE, MUTED, GOLD, INK = (245, 243, 238), (146, 150, 162), (226, 190, 122), (24, 19, 9)
+RED = (232, 122, 112)
 
 _catalog = {}
 
@@ -28,9 +29,11 @@ def skin_art(name):
     """(image or None, rarity colour). A missing picture never blocks a deal."""
     try:
         if not _catalog:
-            data = requests.get(SKINS, timeout=60).json()
-            _catalog.update({s["market_hash_name"]: (s["image"], s["rarity"]["color"])
-                             for s in data if s.get("market_hash_name") and s.get("image")})
+            for file in FILES:
+                for s in requests.get(f"{CATALOG}{file}.json", timeout=60).json():
+                    if s.get("market_hash_name") and s.get("image"):
+                        color = (s.get("rarity") or {}).get("color") or "#e2be7a"
+                        _catalog[s["market_hash_name"]] = s["image"], color
         url, color = _catalog[name]
         raw = requests.get(url, timeout=30)
         raw.raise_for_status()
@@ -64,10 +67,12 @@ def render(signal, art=None):
     d = ImageDraw.Draw(card)
     weapon, finish, wear = split_name(signal.name)
 
-    roi = f"+{signal.roi:.0%}"
+    accent = GOLD if signal.profit >= 0 else RED
+    sign = "+" if signal.profit >= 0 else "−"
+    roi = f"{sign}{abs(signal.roi):.0%}"
     roi_font = font(54, 800)
     pill = d.textlength(roi, roi_font) + 64
-    d.rounded_rectangle((W - PAD - pill, 64, W - PAD, 156), 46, fill=GOLD)
+    d.rounded_rectangle((W - PAD - pill, 64, W - PAD, 156), 46, fill=accent)
     d.text((W - PAD - pill / 2, 110), roi, INK, roi_font, anchor="mm")
 
     room = W - 2 * PAD - pill - 40
@@ -76,8 +81,8 @@ def render(signal, art=None):
     text, f = fit(d, finish, 76, 800, room)
     d.text((PAD, 156), text, WHITE, f, anchor="lm")
     d.ellipse((PAD, 222, PAD + 18, 240), fill=color)
-    d.text((PAD + 34, 231), f"{wear}  ·  {signal.count} шт. на LIS" if wear
-           else f"{signal.count} шт. на LIS", MUTED, font(34, 500), anchor="lm")
+    sales = f"{signal.sales} продаж за месяц"
+    d.text((PAD + 34, 231), f"{wear}  ·  {sales}" if wear else sales, MUTED, font(34, 500), anchor="lm")
 
     if image:
         image = image.crop(image.getbbox())
@@ -92,7 +97,8 @@ def render(signal, art=None):
     for i, (label, value, tint) in enumerate((
         (f"Купить {buy_at}", f"${signal.buy:.2f}", WHITE),
         (f"На руки {sell_at}", f"${signal.sell_net:.2f}", WHITE),
-        ("Плюс по расчёту", f"+${signal.profit:.2f}", GOLD),
+        ("Плюс по расчёту" if signal.profit >= 0 else "Потеря",
+         f"{sign}${abs(signal.profit):.2f}", accent),
     )):
         x = PAD + i * col
         if i:

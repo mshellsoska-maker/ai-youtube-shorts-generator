@@ -11,7 +11,9 @@ CREATE TABLE IF NOT EXISTS deals (
     id INTEGER PRIMARY KEY, route TEXT, name TEXT, buy REAL, sell_net REAL,
     status TEXT, custom_id TEXT UNIQUE,
     created TEXT DEFAULT CURRENT_TIMESTAMP, closed TEXT,
-    qty INTEGER NOT NULL DEFAULT 1);
+    qty INTEGER NOT NULL DEFAULT 1, reminded INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS hidden (name TEXT PRIMARY KEY);
 """
 
 
@@ -20,8 +22,10 @@ class Journal:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
-        if "qty" not in [c["name"] for c in self.db.execute("PRAGMA table_info(deals)")]:
-            self._run("ALTER TABLE deals ADD COLUMN qty INTEGER NOT NULL DEFAULT 1")
+        columns = [c["name"] for c in self.db.execute("PRAGMA table_info(deals)")]
+        for name, default in (("qty", 1), ("reminded", 0)):  # databases of older versions
+            if name not in columns:
+                self._run(f"ALTER TABLE deals ADD COLUMN {name} INTEGER NOT NULL DEFAULT {default}")
 
     def _run(self, sql, *args):
         with self.db:
@@ -79,7 +83,31 @@ class Journal:
 
     def active(self):
         return self._run(
-            "SELECT * FROM deals WHERE status IN ('open','pending') ORDER BY id").fetchall()
+            "SELECT *, julianday('now') - julianday(created) AS age "
+            "FROM deals WHERE status IN ('open','pending') ORDER BY id").fetchall()
+
+    def unlocked(self, days):
+        """Open deals past the trade lock that the owner was not told about."""
+        return [d for d in self.active()
+                if d["status"] == "open" and d["age"] >= days and not d["reminded"]]
+
+    def set_reminded(self, deal_id):
+        self._run("UPDATE deals SET reminded=1 WHERE id=?", deal_id)
+
+    def settings(self):
+        return dict(tuple(r) for r in self._run("SELECT key, value FROM settings"))
+
+    def set_setting(self, key, value):
+        self._run("INSERT OR REPLACE INTO settings VALUES (?,?)", key, str(value))
+
+    def hide(self, name):
+        self._run("INSERT OR IGNORE INTO hidden VALUES (?)", name)
+
+    def unhide_all(self):
+        self._run("DELETE FROM hidden")
+
+    def hidden(self):
+        return {r["name"] for r in self._run("SELECT name FROM hidden")}
 
     def spent_today(self):
         """Automatic purchases in the last 24h, unconfirmed ones included."""

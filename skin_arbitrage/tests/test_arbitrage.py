@@ -2,11 +2,13 @@ import sqlite3
 import tempfile
 import unittest
 
+import requests
+
 from skin_arbitrage.bot import Bot, Config
 from skin_arbitrage.card import GOLD, render
 from skin_arbitrage.journal import Journal
 from skin_arbitrage.lis import LisError, LisUnknown
-from skin_arbitrage.market import LIS_STEAM, STEAM_LIS, Signal, find_signals, split_name, steam_net
+from skin_arbitrage.market import LIS_STEAM, STEAM_LIS, Prices, Signal, find_signals, split_name, steam_net
 
 
 class FakeLis:
@@ -33,13 +35,18 @@ class TestBot(Bot):
 
 
 def make(lis, **cfg):
-    bot = TestBot(Config(**cfg), Journal(":memory:"), lis, "t", 1)
+    bot = TestBot(Config(**cfg), Journal(":memory:"), lis, "t", 1,
+                  prices=lambda: prices({}, {}))
     bot.journal.add_signal(Signal(LIS_STEAM, "AK", 10, 12, 50))
     return bot
 
 
-def steam(price):
-    return dict.fromkeys(("last_24h", "last_7d", "last_30d"), price)
+def prices(lis, steam, sales=None):
+    return Prices(
+        {n: {"name": n, "price": p, "unlocked_price": p, "count": 50,
+             "url": "https://lis-skins.com/x"} for n, p in lis.items()},
+        {n: dict.fromkeys(("last_24h", "last_7d", "last_30d"), p) for n, p in steam.items()},
+        sales or {n: (p, 100) for n, p in lis.items()})
 
 
 class MarketTest(unittest.TestCase):
@@ -50,30 +57,35 @@ class MarketTest(unittest.TestCase):
         self.assertEqual(steam_net(0.02), 0)
 
     def test_both_routes(self):
-        lis = [{"name": n, "price": 10, "count": 50} for n in ("A", "B", "C", "Sticker | D")]
-        prices = {"A": steam(13.8), "B": steam(8), "C": steam(10), "Sticker | D": steam(13.8)}
-        found = {(s.route, s.name): s for s in find_signals(lis, prices, Config(
-            lis_sell_fee=0.10, routes="steam_lis,lis_steam"))}
+        p = prices({n: 10 for n in "ABC"}, {"A": 13.8, "B": 8, "C": 10})
+        cfg = Config(lis_sell_fee=0.10, routes="steam_lis,lis_steam")
+        found = {(s.route, s.name): s for s in find_signals(p, cfg)}
         self.assertEqual(set(found), {(LIS_STEAM, "A"), (STEAM_LIS, "B")})
         self.assertAlmostEqual(found[LIS_STEAM, "A"].profit, 2)
         self.assertAlmostEqual(found[STEAM_LIS, "B"].profit, 1)
 
-    def test_route_and_budget_filter(self):
-        lis = [{"name": n, "price": 10, "count": 50} for n in ("A", "B")]
-        prices = {"A": steam(13.8), "B": steam(7)}
-        self.assertEqual([s.name for s in find_signals(lis, prices, Config())], ["B"])
-        self.assertEqual(find_signals(lis, prices, Config(max_price=6)), [])
+    def test_fantasy_asking_price_is_capped_by_real_sales(self):
+        p = prices({"A": 10}, {"A": 8}, {"A": (7, 100)})
+        self.assertEqual(find_signals(p, Config()), [])
+        self.assertEqual(find_signals(p, Config(min_roi=-0.5))[0].sell_net, 5.6)
+
+    def test_rarely_sold_skipped(self):
+        p = prices({"A": 10}, {"A": 7}, {"A": (10, 3)})
+        self.assertEqual(find_signals(p, Config()), [])
+
+    def test_budget_and_volatility(self):
+        p = prices({"A": 10}, {"A": 7})
+        self.assertEqual(len(find_signals(p, Config())), 1)
+        self.assertEqual(find_signals(p, Config(max_price=6)), [])
+        p.steam["A"]["last_30d"] = 5
+        self.assertEqual(find_signals(p, Config()), [])
 
     def test_locked_skins_are_not_offered_for_buying(self):
-        cfg = Config(routes=LIS_STEAM)
-        item = {"name": "A", "price": 10, "unlocked_price": 11, "count": 50}
-        self.assertEqual(find_signals([item], {"A": steam(13.8)}, cfg)[0].buy, 11)
-        item["unlocked_price"] = None
-        self.assertEqual(find_signals([item], {"A": steam(13.8)}, cfg), [])
-
-    def test_volatile_price_skipped(self):
-        prices = {"A": {**steam(13.8), "last_30d": 20}}
-        self.assertEqual(find_signals([{"name": "A", "price": 10, "count": 50}], prices, Config()), [])
+        cfg, p = Config(routes=LIS_STEAM), prices({"A": 10}, {"A": 13.8})
+        p.lis["A"]["unlocked_price"] = 11
+        self.assertEqual(find_signals(p, cfg)[0].buy, 11)
+        p.lis["A"]["unlocked_price"] = None
+        self.assertEqual(find_signals(p, cfg), [])
 
 
 class BuyTest(unittest.TestCase):
@@ -112,6 +124,8 @@ class DesignTest(unittest.TestCase):
     def test_split_name(self):
         self.assertEqual(split_name("★ Karambit | Doppler (Factory New)"),
                          ("Karambit", "Doppler", "Factory New"))
+        self.assertEqual(split_name("Sticker | Cloud9 (Glitter) | Rio 2022"),
+                         ("Sticker", "Cloud9 (Glitter) | Rio 2022", ""))
         self.assertEqual(split_name("Kilowatt Case"), ("", "Kilowatt Case", ""))
 
     def test_card_renders_without_picture_and_with_long_name(self):
@@ -146,7 +160,7 @@ class ChatTest(unittest.TestCase):
         self.assertIn("пока нет", bot.command("/report 7"))
         bot.journal._run("UPDATE signals SET created = datetime('now', '-8 days') WHERE route=?",
                          STEAM_LIS)
-        bot.prices = lambda: ([{"name": n, "price": 10} for n in "AB"], {})
+        bot.prices = lambda: prices({"A": 10, "B": 10}, {})
         text = bot.press("report:7")
         for part in ("дн.: 3", "1 из 2", "+$1.00", "Без цены сейчас: 1"):
             self.assertIn(part, text)
@@ -209,29 +223,96 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(bot.journal.active(), [])
 
     def test_search_each_way_with_paging(self):
-        signals = [Signal(r, f"{r}{i}", 1, 2, 50, "https://lis-skins.com/x")
-                   for r in (STEAM_LIS, LIS_STEAM) for i in range(7)]
         bot = make(None)
-        bot.scanner = lambda cfg: [s for s in signals if s.route in cfg.routes.split(",")]
+        bot.prices = lambda: prices(
+            {**{f"out{i}": 10 for i in range(7)}, **{f"in{i}": 10 for i in range(7)}},
+            {**{f"out{i}": 7 for i in range(7)}, **{f"in{i}": 15 for i in range(7)}})
         bot.send_card = lambda s, rows: cards.append((s.name, rows))
         cards = []
         text, rows = bot.command("🔵 LIS → Steam")
-        self.assertEqual([c[0] for c in cards], [f"lis_steam{i}" for i in range(5)])
+        self.assertEqual([c[0] for c in cards], [f"in{i}" for i in range(5)])
         self.assertEqual(cards[0][1][0][0]["text"], "Открыть на LIS")
         self.assertIn("1–5 из 7", text)
         text, rows = bot.press(rows[0][0]["callback_data"])
         self.assertEqual((len(cards), rows), (7, []))
-        bot.command("🟡 Steam → LIS")
-        self.assertEqual(cards[7][0], "steam_lis0")
+        self.assertIn("за полный круг: <b>7</b>", bot.command("🟡 Steam → LIS")[0])
+        self.assertEqual(cards[7][0], "out0")
         self.assertEqual(cards[7][1][0][0]["text"], "Открыть в Steam")
         cards.clear()
         bot.notify()  # five were shown already, LIS -> Steam is not in routes
-        self.assertEqual([c[0] for c in cards], ["steam_lis5", "steam_lis6"])
+        self.assertEqual([c[0] for c in cards], ["out5", "out6"])
 
     def test_panel_is_sent_with_text(self):
         bot = make(None)
         bot.send("hi")
         self.assertIn("🔵 LIS → Steam", bot.calls[0][1]["reply_markup"]["keyboard"][0])
+
+    def test_hidden_skin_disappears_until_restored(self):
+        bot = make(None)
+        bot.prices = lambda: prices({"A": 10}, {"A": 7})
+        bot.send_card = lambda s, rows: None
+        bot.search(STEAM_LIS)
+        bot.press("hide:2")
+        self.assertIn("нет", bot.search(STEAM_LIS))
+        bot.press("set:unhide")
+        self.assertIn("1–1 из 1", bot.search(STEAM_LIS)[0])
+
+    def test_loss_is_fine_when_circle_pays(self):
+        bot = make(None, lis_sell_fee=0.1, routes="steam_lis,lis_steam")
+        # Out: 10 -> 9 (-10%). Back: 10 -> 12 (+20%). Circle: +8%.
+        bot.prices = lambda: prices({"Out": 10, "Back": 10}, {"Out": 10, "Back": 13.8})
+        # "Back" is a poor way out too (-34.8%), so the average way out is -22.4%.
+        text, _ = bot.circle()
+        for part in ("−22.4%", "+20.0%", "<b>−6.9%</b>", "пара: +8.0%", "ниже <b>3%</b>"):
+            self.assertIn(part, text)
+        sent = []
+        bot.send_card = lambda s, rows: sent.append((s.name, bot.caption(s)))
+        bot.notify()
+        self.assertEqual({n for n, _ in sent}, {"Out", "Back"})
+        self.assertIn("До <b>$10.29</b>", dict(sent)["Out"])
+        bot.cfg.lis_sell_fee = 0.2  # the circle no longer pays
+        bot.journal._run("DELETE FROM signals")
+        sent.clear()
+        bot.notify()
+        self.assertEqual([n for n, _ in sent], ["Back"])
+
+    def test_settings_from_chat_are_kept(self):
+        bot = make(None)
+        bot.press("set:fee")
+        self.assertIn("две цены", bot.command("3.20"))
+        self.assertIn("<b>20%</b>", bot.command("3.20 4")[0])
+        bot.press("set:max"), bot.command("12,5")
+        bot.press("set:roi"), bot.command("8%")
+        bot.press("set:lis_steam"), bot.press("set:steam_lis")
+        again = TestBot(Config(), bot.journal, None, "t", 1)
+        self.assertEqual((again.cfg.lis_sell_fee, again.cfg.max_price, again.cfg.min_roi,
+                          again.cfg.routes, again.fee_known), (0.2, 12.5, 0.08, LIS_STEAM, True))
+        bot.press("set:lis_steam")
+        self.assertEqual(bot.cfg.routes, "")
+        bot.notify()
+
+    def test_reminds_once_when_lock_ends(self):
+        bot = make(None)
+        bot.prices = lambda: prices({"A": 10}, {"A": 12})
+        bot.add(STEAM_LIS, "A", 2, 7)
+        bot.remind()
+        self.assertFalse(hasattr(bot, "calls"))
+        self.assertIn("🔒 ещё примерно 8 дн.", bot.command("/deals")[0])
+        bot.journal._run("UPDATE deals SET created = datetime('now', '-9 days')")
+        self.assertIn("🔓", bot.command("/deals")[0])
+        bot.remind(), bot.remind()
+        self.assertEqual(len(bot.calls), 1)
+        text = bot.calls[0][1]["text"]
+        self.assertIn("Сейчас с LIS ≈ $8.00 за шт. (+$2.00)", text)
+        self.assertIn("Обратно в Steam", text)
+
+    def test_price_failure_gets_an_answer(self):
+        bot = make(None)
+        def fail():
+            raise requests.ConnectionError
+        bot.prices = fail
+        bot.handle({"message": {"chat": {"id": 1}, "from": {"id": 1}, "text": "/steam_lis"}})
+        self.assertIn("Не удалось получить цены", bot.calls[-1][1]["text"])
 
     def test_strangers_ignored(self):
         bot = make(None)
